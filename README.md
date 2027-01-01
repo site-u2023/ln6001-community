@@ -1,8 +1,8 @@
-# LN6001 OpenWrt Community Firmware + PPE ハードウェアオフロード（非公式フォーク）/ Unofficial fork with PPE hardware offload
+# Linksys Velop WRT Pro 7（LN6001）OpenWrt SNAPSHOT + NSS（PPE）HWオフロード
 
 ## 日本語（フォークの説明）
 
-[ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 に、Qualcomm PPE（Packet Processing Engine）によるハードウェアオフロードを統合した非公式フォークです。メンテナーは siteU です。不具合はこのフォークに報告してください。
+[ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 に、Qualcomm PPE（Packet Processing Engine）によるハードウェアオフロードを統合したフォークです。メンテナーは siteU です。不具合はこのフォークに報告してください。
 
 ### バージョン
 
@@ -69,7 +69,7 @@ OpenWrt PR #24178 をベースに、公開済みの修正を統合していま�
 
 ## English (about this fork)
 
-An unofficial fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 that integrates hardware offload with the Qualcomm PPE (Packet Processing Engine). Maintained by siteU. Please report problems to this fork.
+A fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 that integrates hardware offload with the Qualcomm PPE (Packet Processing Engine). Maintained by siteU. Please report problems to this fork.
 
 ### Version
 
