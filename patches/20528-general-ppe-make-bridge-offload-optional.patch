@@ -1,0 +1,61 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 19:00:00 +0900
+Subject: [PATCH] net: ethernet: qualcomm: ppe: make the bridge offload optional
+
+Bridge offload started as soon as a port joined a bridge, with no way to
+turn it off. Add the module parameter l2_offload, off by default. It is
+read when a port joins a bridge, so a change at run time applies once
+the ports join again, for example after a network restart. Ports which
+are already offloaded leave the bridge through the unchanged path.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_bridge.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_bridge.c
+@@ -21,6 +21,7 @@
+ #include <linux/hashtable.h>
+ #include <linux/if_bridge.h>
+ #include <linux/jiffies.h>
++#include <linux/moduleparam.h>
+ #include <linux/netdevice.h>
+ #include <linux/notifier.h>
+ #include <linux/rtnetlink.h>
+@@ -34,6 +35,15 @@
+ #include "ppe_config.h"
+ #include "ppe_regs.h"
+ 
++/* Consulted when a port joins a bridge. While it is off the port stays
++ * standalone in hardware, where every frame goes to the CPU, and the
++ * software bridge forwards. The bridge, VLAN, FDB, MDB and attribute
++ * handlers already ignore ports which are not joined.
++ */
++static bool l2_offload;
++module_param(l2_offload, bool, 0644);
++MODULE_PARM_DESC(l2_offload, "Offload bridges to the PPE, applied when a port joins a bridge (default: off)");
++
+ /**
+  * struct ppe_bridge_vsi - State of a VSI backing an offloaded bridge.
+  * @br: Bridge device the VSI backs, NULL when the VSI is free. A
+@@ -1478,6 +1488,9 @@
+ 		if (!netif_is_bridge_master(info->upper_dev))
+ 			break;
+ 
++		if (info->linking && !READ_ONCE(l2_offload))
++			break;
++
+ 		if (info->linking)
+ 			ret = ppe_bridge_port_join(pb, dev, info->upper_dev,
+ 						   netdev_notifier_info_to_extack(&info->info));
+@@ -1575,6 +1588,12 @@
+ 	if (ctx && ctx != pb)
+ 		return 0;
+ 
++	/* Nothing to program for a port which is not offloaded. The work
++	 * checks again under RTNL.
++	 */
++	if (!READ_ONCE(pb->ports[ppe_bridge_port_id(dev)].bridge))
++		return 0;
++
+ 	if (fdb_info->locked)
+ 		return 0;
+ 

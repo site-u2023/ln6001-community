@@ -1,0 +1,54 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 17:15:00 +0900
+Subject: [PATCH] net: ethernet: qualcomm: ppe: adapt to net_device_path_ctx
+
+The tree carries a backport which makes dev_fill_forward_path() take a
+struct net_device_path_ctx (generic backport 706-01). Fill the context in
+the two callers added by the PPE flowtable offload series (OpenWrt PR
+24178). No functional change.
+
+The same adaptation was described by robinleblon in the discussion of
+https://github.com/openwrt/openwrt/pull/24178.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
+@@ -560,6 +560,7 @@ static void ppe_ft_vlan_put(struct ppe_f
+ static int ppe_ft_pppoe_path(struct net_device *ppp_dev,
+ 			     struct ppe_ft_pppoe_topo *topo)
+ {
++	struct net_device_path_ctx ctx = {};
+ 	struct net_device_path_stack stack = {};
+ 	u8 daddr[ETH_ALEN] = {};
+ 	bool have_pppoe = false;
+@@ -571,7 +572,9 @@ static int ppe_ft_pppoe_path(struct net_
+ 	topo->vlan_mtu = ppp_dev->mtu;
+ 
+ 	rcu_read_lock();
+-	ret = dev_fill_forward_path(ppp_dev, daddr, &stack);
++	ctx.dev = ppp_dev;
++	ether_addr_copy(ctx.daddr, daddr);
++	ret = dev_fill_forward_path(&ctx, &stack);
+ 	if (ret)
+ 		goto out_unlock;
+ 
+@@ -1284,6 +1287,7 @@ static int ppe_ft_tunnel_resolve(struct
+ 				 const struct in6_addr *remote,
+ 				 struct ppe_ft_tunnel *tunnel)
+ {
++	struct net_device_path_ctx ctx = {};
+ 	struct net_device_path_stack stack = {};
+ 	struct flowi6 fl6 = {
+ 		.flowi6_oif = link,
+@@ -1309,7 +1313,9 @@ static int ppe_ft_tunnel_resolve(struct
+ 		goto out_dst;
+ 	}
+ 	rcu_read_lock();
+-	ret = dev_fill_forward_path(dst->dev, daddr, &stack);
++	ctx.dev = dst->dev;
++	ether_addr_copy(ctx.daddr, daddr);
++	ret = dev_fill_forward_path(&ctx, &stack);
+ 	if (ret)
+ 		goto out_unlock;
+ 

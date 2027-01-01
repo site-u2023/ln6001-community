@@ -92,7 +92,7 @@ def assemble(work):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--check", action="store_true", help="verify 270102 without installing a build tree")
+    cli.add_argument("--check", action="store_true", help="verify 270102 with PPE offload without installing a build tree")
     args = cli.parse_args()
     require(not LOCAL.is_symlink(), "Unexpected .local symlink")
     LOCAL.mkdir(exist_ok=True)
@@ -103,9 +103,9 @@ def main():
         work = Path(stage) / "openwrt"
         assemble(work)
         if args.check:
-            require(digest(work) == (HERE / "270102.sha256").read_text().strip(),
-                    "Assembled tree differs from 270102")
-            print("Verified 270102 source tree")
+            require(digest(work) == (HERE / "270102-ppe.sha256").read_text().strip(),
+                    "Assembled tree differs from 270102 with PPE offload")
+            print("Verified 270102 source tree with PPE offload")
         else:
             # Keep git apply --numstat in the feed verifier relative to OpenWrt.
             subprocess.run(["git", "init", "--quiet", "--template="], cwd=work, check=True)

@@ -13,7 +13,7 @@ the upstream tree.
 | --- | --- |
 | `apply` | Edit the pinned source once per file. The groups cover build rules, board setup, upgrades, drivers, Wi-Fi services, MAP-E and DHCP. |
 | `copy` | Place an intact patch where the kernel, wireless or feed build expects it. |
-| `replace` | Supply the complete replacement for one upstream PPE patch. |
+| `replace` | Supply the complete replacement for one upstream PPE patch and, in this fork, one generic patch. |
 
 [files/](files/) mirrors new paths, including [Community scripts](files/community/),
 [board services](files/package/ln6001-community/) and [network segments and Trusted Devices](files/package/luci-app-ln6001-segments/).
@@ -28,7 +28,7 @@ Use five digits followed by a descriptive name. Keep filenames and
 | Range | Layer | Current patches |
 | --- | --- | --- |
 | 1xxxx | SDK and device support | 10010 build, 10020 board, 10030 images, 10040 Community A/B and stock recovery |
-| 2xxxx | Drivers and wireless stack | 20040 wireless packaging, 20327 Ethernet, 20400 ath12k, 20611 cfg80211, 20957 ath11k |
+| 2xxxx | Drivers and wireless stack | 20040 wireless packaging, 20327 Ethernet, 20400 ath12k, 20611 cfg80211, 20957 ath11k. This fork: 20363-20364, 20500-20551, 20767-20769 and 20901 PPE offload |
 | 3xxxx | Packages and feeds | 30010 feeds, 30020 prplMesh, 30050 Wi-Fi and hostapd, 30060 MAP-E, 30070 DHCP probe recovery, 30080 delegated IPv6 on network creation, change and removal, end-relative /64 selection |
 
 For native patches, use the original number in the last four digits
@@ -68,6 +68,32 @@ Checked 2026-12-28. The PR numbers in the filenames identify matching changes. E
 
 The ath12k MAC changes also build on [General #23786 wifi: set per-radio MAC address from DT](https://github.com/openwrt/openwrt/pull/23786). That earlier work is credited separately from the LN6001 submission.
 
+## PPE offload (this fork)
+
+These patches are not part of the official 270102 release. They add hardware
+L2 and L3 forwarding for the Qualcomm PPE. L3 stays off until hardware flow
+offloading is selected in the firewall settings. L2 stays off unless the
+`l2_offload` parameter of `qcom-ppe` is set. The driver stays in the
+`kmod-qcom-ppe` package and loads at the same early stage as before.
+
+Every file keeps its native name at the destination, its author and its
+sign-offs. Names ending in a PR number belong to that pull request.
+
+| Patches | Author | Source |
+| --- | --- | --- |
+| 20500-01 to 20521, 20767 to 20769, 20901 | Kenneth Kasilag | [General #24178 [RFC] qualcommbe: add PPE offload support](https://github.com/openwrt/openwrt/pull/24178) |
+| 20363, 20364 | Timofey Maykov | [General #25569 qualcommbe: fix three bugs in the PPE EDMA driver](https://github.com/openwrt/openwrt/pull/25569), the first two |
+| 20523 to 20527 | Robin L | [Discussion of #24178](https://github.com/openwrt/openwrt/pull/24178#issuecomment-7966646183), [commit 19d7695](https://github.com/robinleblon/openwrt/commit/19d769597e54b2216a20c47e78260d21be68e076) |
+| 20529 | Akshay Kakatkar, JiaY-shi | LS3434/openwrt-sbe1v1k commits [f9e3426](https://github.com/LS3434/openwrt-sbe1v1k/commit/f9e34269406a286597b9e453cf5eec53538d1201) and [e78a316](https://github.com/LS3434/openwrt-sbe1v1k/commit/e78a316fb3453a19034f810f7e162d570a1ab41f), after [issue #115](https://github.com/perceival/openwrt-flint3/issues/115) |
+| 20551 | Łukasz Szczur | Part of LS3434/openwrt-sbe1v1k [commit 3cb578d](https://github.com/LS3434/openwrt-sbe1v1k/commit/3cb578d0fa1c0e5d5fa790563083c3b2d7d2fb48) |
+| 20522, 20528, 20530 | siteU | This fork |
+
+`files/version` reads `r0-396cb99-ppe-270102`. LuCI and the diagnostic report
+treat it as a development build based on 270102, not as the official release.
+
+20500-01 has adjusted context for the LN6001 change in 20327. 20901 is the
+existing generic patch by Felix Fietkau with one context line changed by #24178.
+
 ## Working with the tree
 
 Run `./patches/prepare` at the repository root. It checks the base,
@@ -79,7 +105,8 @@ that directory for repeated make commands. To regenerate, move the
 old generated directory aside first and preserve any local work.
 
 Run `./patches/prepare --check` to compare a temporary reconstruction
-with the 270102 release reference, even when a build already exists. The fingerprints
+with the reference of this fork, `270102-ppe.sha256`, even when a build already
+exists. `270102.sha256` remains the reference of the official release. The fingerprints
 cover relative paths, file contents, executable flags and symlink targets.
 The check does not download packages, compile or change an existing build.
 

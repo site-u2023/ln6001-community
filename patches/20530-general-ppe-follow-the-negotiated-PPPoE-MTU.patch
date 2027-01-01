@@ -1,0 +1,196 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 22:00:00 +0900
+Subject: [PATCH] net: ethernet: qualcomm: ppe: follow the negotiated PPPoE MTU
+
+The driver took the MTU of a PPPoE session when the PPP channel was
+connected. pppd connects the channel first, negotiates, and only then
+sets the MTU of the PPP device, so the session kept the default of 1500
+bytes. Offloaded packets of 1493 to 1500 bytes then left as oversized
+PPPoE frames instead of going to the CPU, which would fragment them or
+tell the sender.
+
+Listen for MTU changes of PPP devices and update the session and the MTU
+of its L3 interface. The MRU is kept, as the peer may send packets
+larger than the MTU of this side.
+
+A session which is connected again while old flows still hold it now
+takes the MTU of the new connection. It was refused if the MTU differed,
+which would have become the normal case.
+
+Assisted-by: Claude:claude-opus-5-6
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flow.c
+@@ -427,6 +427,35 @@
+ 	return regmap_bulk_write(ppe_dev->regmap, reg, eg, ARRAY_SIZE(eg));
+ }
+ 
++/**
++ * ppe_l3_if_mtu_set - Change the MTU of an L3 interface in use
++ * @ppe_dev: PPE device
++ * @index: L3 interface index
++ * @mtu: New MTU of the interface
++ *
++ * Only the IPv4 and IPv6 MTU of the packets routed out of the interface
++ * change. The MRU and all other settings are kept.
++ *
++ * Return: 0 on success, negative error code on failure.
++ */
++int ppe_l3_if_mtu_set(struct ppe_device *ppe_dev, int index, int mtu)
++{
++	u32 reg = PPE_IN_L3_IF_TBL_ADDR + PPE_IN_L3_IF_TBL_INC * index;
++	u32 in[3];
++	int ret;
++
++	ret = regmap_bulk_read(ppe_dev->regmap, reg, in, ARRAY_SIZE(in));
++	if (ret)
++		return ret;
++
++	in[0] &= ~PPE_IN_L3_IF_W0_MTU;
++	in[0] |= FIELD_PREP(PPE_IN_L3_IF_W0_MTU, mtu);
++	in[2] &= ~PPE_IN_L3_IF_W2_MTU_IPV6;
++	in[2] |= FIELD_PREP(PPE_IN_L3_IF_W2_MTU_IPV6, mtu);
++
++	return regmap_bulk_write(ppe_dev->regmap, reg, in, ARRAY_SIZE(in));
++}
++
+ int ppe_l3_if_my_mac_set(struct ppe_device *ppe_dev, int index, int my_mac,
+ 			 bool enable)
+ {
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flow.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flow.h
+@@ -74,6 +74,7 @@
+ 		   bool valid);
+ int ppe_l3_if_set(struct ppe_device *ppe_dev, int index, const u8 *addr,
+ 		  int mtu, int pppoe_sid);
++int ppe_l3_if_mtu_set(struct ppe_device *ppe_dev, int index, int mtu);
+ int ppe_l3_if_my_mac_set(struct ppe_device *ppe_dev, int index,
+ 			 int my_mac, bool enable);
+ int ppe_l3_if_clear(struct ppe_device *ppe_dev, int index);
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
+@@ -95,7 +95,7 @@
+  * @sid: PPPoE session ID.
+  * @peer: PPPoE peer/server MAC address.
+  * @local: Local/router MAC owned by the PPPoE L3 interface.
+- * @mtu: MTU/MRU owned by the PPPoE L3 interface.
++ * @mtu: MTU of the PPP netdevice, also the path MTU of its flows.
+  * @port: Physical PPE port below the session.
+  * @vlan: VLAN topology slot below the session, negative for plain PPPoE.
+  * @ppp_dev: Connected PPP netdevice, NULL after disconnect.
+@@ -259,6 +259,7 @@
+  * @pppoe: Refcounted PPPoE session slots.
+  * @vlans: Refcounted VLAN uplink slots.
+  * @ppp_nb: PPP channel lifecycle notifier.
++ * @netdev_nb: Net device notifier following the MTU of PPP devices.
+  * @block_cb_list: Flow block callbacks bound to the PPE ports.
+  * @hosts: Refcount of the flows sharing a source host entry.
+  */
+@@ -286,6 +287,7 @@
+ 	struct ppe_ft_tunnel_underlay tunnel_underlays[PPE_FT_TUNNEL_UNDERLAYS];
+ 	struct ppe_ft_tunnel_pppoe_port tunnel_pppoe_ports[PPE_PORT_ID_COUNT];
+ 	struct notifier_block ppp_nb;
++	struct notifier_block netdev_nb;
+ 	struct list_head block_cb_list;
+ };
+ 
+@@ -733,6 +735,10 @@
+ 		return ret;
+ 
+ 	mutex_lock(&ft->lock);
++	/* Read under the lock which ppe_ft_netdev_event() takes, so that a
++	 * racing MTU change is seen either here or by the notifier.
++	 */
++	topo.mtu = READ_ONCE(ppp_dev->mtu);
+ 	if (topo.vid >= 0) {
+ 		vlan = ppe_ft_vlan_get(ft, topo.port, topo.vid, topo.vlan_mtu);
+ 		if (vlan < 0) {
+@@ -766,7 +772,6 @@
+ 			goto out_ref;
+ 		}
+ 		if (session->port != topo.port || session->vlan != vlan ||
+-		    session->mtu != topo.mtu ||
+ 		    !ether_addr_equal(session->local, topo.local)) {
+ 			ret = -EEXIST;
+ 			goto out_ref;
+@@ -813,6 +818,7 @@
+ 		want.ref.refcnt = 1;
+ 		*session = want;
+ 	} else {
++		session->mtu = topo.mtu;
+ 		session->ppp_dev = ppp_dev;
+ 		session->connected = true;
+ 	}
+@@ -893,6 +899,44 @@
+ 	return NOTIFY_DONE;
+ }
+ 
++/* pppd negotiates the MTU after it has connected the channel, and sets it
++ * on the PPP device then. Until that point the device has the default of
++ * 1500 bytes, which does not leave room for the PPPoE header.
++ */
++static int ppe_ft_netdev_event(struct notifier_block *nb,
++			       unsigned long event, void *ptr)
++{
++	struct ppe_flowtable *ft = container_of(nb, struct ppe_flowtable,
++						netdev_nb);
++	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
++	int i, ret;
++
++	if (event != NETDEV_CHANGEMTU || dev->type != ARPHRD_PPP)
++		return NOTIFY_DONE;
++
++	mutex_lock(&ft->lock);
++	for (i = 0; i < PPE_FT_PPPOE_SESSIONS; i++) {
++		struct ppe_ft_pppoe *session = &ft->pppoe[i];
++
++		if (!session->connected || session->ppp_dev != dev)
++			continue;
++
++		/* New flows take their path MTU from the session. The L3
++		 * interface also covers the flows which already exist.
++		 */
++		session->mtu = dev->mtu;
++		ret = ppe_l3_if_mtu_set(ft->ppe_dev, ppe_ft_pppoe_l3_if(ft, i),
++					dev->mtu);
++		if (ret)
++			netdev_warn(dev, "PPE PPPoE MTU update failed: %d\n",
++				    ret);
++		break;
++	}
++	mutex_unlock(&ft->lock);
++
++	return NOTIFY_DONE;
++}
++
+ /* The reserved resources a VLAN uplink slot owns; its L3 interface
+  * region starts where the PPPoE one ends.
+  */
+@@ -3435,8 +3479,19 @@
+ 	ft->ppp_nb.notifier_call = ppe_ft_ppp_event;
+ 	ppe_dev->flowtable = ft;
+ 
++	/* Follow MTU changes before the first session can be published. */
++	ft->netdev_nb.notifier_call = ppe_ft_netdev_event;
++	ret = register_netdevice_notifier(&ft->netdev_nb);
++	if (ret) {
++		ppe_dev->flowtable = NULL;
++		rhashtable_destroy(&ft->flows);
++		kfree(ft);
++		return ret;
++	}
++
+ 	ret = ppp_register_channel_notifier(&ft->ppp_nb);
+ 	if (ret) {
++		unregister_netdevice_notifier(&ft->netdev_nb);
+ 		ppe_dev->flowtable = NULL;
+ 		rhashtable_destroy(&ft->flows);
+ 		kfree(ft);
+@@ -3484,6 +3539,7 @@
+ 
+ 	WARN_ON(!list_empty(&ft->block_cb_list));
+ 	ppp_unregister_channel_notifier(&ft->ppp_nb);
++	unregister_netdevice_notifier(&ft->netdev_nb);
+ 	ppe_ft_flow_drain(ft);
+ 	mutex_lock(&ft->lock);
+ 	for (i = 0; i < PPE_FT_PPPOE_SESSIONS; i++) {
