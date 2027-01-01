@@ -2,7 +2,7 @@
 
 ## 日本語（フォークの説明）
 
-[ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 に、Qualcomm PPE（Packet Processing Engine）によるハードウェアオフロードを統合したフォークです。メンテナーは siteU です。不具合はこのフォークに報告してください。
+[ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 に、Qualcomm PPE（Packet Processing Engine）によるハードウェアオフロードを統合したフォークです。ルーティングと NAT を CPU ではなく PPE で処理します。メンテナーは siteU です。不具合はこのフォークに報告してください。
 
 ### バージョン
 
@@ -16,7 +16,8 @@ LuCI の「コミュニティファームウェア」は、公式リリース以
 | --- | --- |
 | L3 オフロード（ルーティング、NAT、PPPoE、IPv4 / IPv6） | 対応。既定は無効 |
 | L2 オフロード（有線 LAN ポート間のブリッジ転送） | 実装済み、実機未検証。既定は無効（`qcom-ppe` の `l2_offload`） |
-| Wi-Fi の下り | 対応。PPE で処理したパケットを CPU 経由で Wi-Fi に渡すため、CPU 負荷は残る |
+| Wi-Fi | 対応。下りは PPE で処理したパケットを CPU 経由で Wi-Fi に渡すため、CPU 負荷は残る |
+| WAN の上り速度の調整 | 対応。`ppe-limit` で設定する |
 
 ### 設定
 
@@ -33,6 +34,73 @@ head -1 /sys/kernel/debug/ppe/flows              # bound:1、failed:0 が出力�
 grep -c 'packets:' /sys/kernel/debug/ppe/flows   # 登録中のフロー数。通信中は 1 以上
 ```
 
+### Wi-Fi の上り速度の改善（ppe-limit）
+
+Wi-Fi から回線の速度を超えるデータが送られると、上りの速度が低下します。`ppe-limit` は、WAN への送信量を PPE のポートシェーパーで回線の実測値の 90% に調整し、低下を防ぎます。SQM と CAKE は CPU で処理しますが、`ppe-limit` は PPE で処理します。
+
+ファームウェアには含まれません。使用する場合は、次の手順でインストールします。
+
+<a id="ppe-limit-install"></a>
+<details><summary><b>インストール / Installation</b></summary>
+
+```sh
+cat >/etc/init.d/ppe-limit <<'E'
+#!/bin/sh /etc/rc.common
+START=99
+EXTRA_COMMANDS="auto rate on off status"
+EXTRA_HELP="  auto [50-100]  Measure the upload and limit it to this percentage (default 90)
+  rate <Mbps>  Limit the upload to this rate
+  on / off  Turn the limit on or off, kept after a reboot
+  status    Show the current limit"
+D=wan; C=/etc/ppe-limit.conf; U=https://speed.cloudflare.com/__up; T=/tmp/ppe-limit
+
+start() {
+  r=$(cat $C 2>/dev/null); [ "${r:-0}" -ge 1 ] || { echo "no rate set"; return 1; }
+  b=$((r * 125)); [ $b -ge 16384 ] || b=16384
+  tc qdisc replace dev $D root handle 1: tbf rate ${r}mbit burst $b latency 300ms &&
+  tc qdisc replace dev $D parent 1: handle 110: fq_codel
+}
+stop() { tc qdisc del dev $D root 2>/dev/null; return 0; }
+on() { enable; start && status; }
+off() { disable; stop; status; }
+status() { tc qdisc show dev $D | grep tbf || echo "off"; }
+rate() {
+  [ "$1" -ge 1 ] 2>/dev/null || { echo "usage: rate <Mbps>"; return 1; }
+  echo "$1" >$C; stop; on
+}
+tx() { cat /sys/class/net/$D/statistics/tx_bytes; }
+fin() { trap - INT TERM HUP; kill $P 2>/dev/null; wait 2>/dev/null; rm -rf $T; }
+auto() {
+  p=${1:-90}; on=; tc qdisc show dev $D | grep -q tbf && on=1
+  if ! [ "$p" -ge 50 ] 2>/dev/null || [ "$p" -gt 100 ]; then echo "usage: auto [50-100]"; return 1; fi
+  P=; trap 'fin; [ -z "$on" ] || start; exit 1' INT TERM HUP
+  stop; mkdir -p $T; head -c 20000000 /dev/zero >$T/f
+  for i in 1 2 3 4 5 6 7 8; do
+    ( trap 'kill $k 2>/dev/null; exit' TERM
+    while :; do curl -s -m 20 --http1.1 -H 'Expect:' -X POST -T $T/f -o /dev/null -w '%{http_code}\n' $U >>$T/r & k=$!; wait $k || sleep 1; done ) & P="$P $!"
+  done
+  sleep 4; a=$(tx); sleep 8; z=$(tx)
+  m=$(awk -v a=$a -v z=$z 'BEGIN{printf "%d",(z-a)/1e6}'); n=$(grep -c '^200' $T/r 2>/dev/null); fin
+  if [ "${n:-0}" -lt 1 ] || [ "$m" -lt 2 ]; then echo "measurement failed"; [ -z "$on" ] || start; return 1; fi
+  echo "measured ${m}Mbps, limit $((m * p / 100))Mbps (${p}%)"; rate $((m * p / 100))
+}
+E
+chmod +x /etc/init.d/ppe-limit
+for f in /etc/init.d/ppe-limit /etc/rc.d/S99ppe-limit /etc/ppe-limit.conf; do grep -qxF $f /etc/sysupgrade.conf || echo $f >>/etc/sysupgrade.conf; done
+```
+
+</details>
+
+```sh
+service ppe-limit auto 90    # 上りを測定し、指定した割合（50〜100%、省略時は 90%）に調整
+service ppe-limit rate 600   # 手動で指定（Mbps）
+service ppe-limit on         # 有効（再起動後も維持）
+service ppe-limit off        # 無効（再起動後も維持）
+service ppe-limit status     # qdisc tbf と offloaded が出力されれば動作中
+```
+
+`auto` は、測定時に `speed.cloudflare.com` へ最大 1 GB 程度を送信します。
+
 ### 検証結果
 
 検証環境は LN6001 1 台、PPPoE 回線です。
@@ -48,11 +116,14 @@ grep -c 'packets:' /sys/kernel/debug/ppe/flows   # 登録中のフロー数。�
 
 ### 排他利用
 
-次の機能とハードウェアオフロードは排他利用です。オフロードされたパケットは CPU 上の処理を通らないため、使用時はハードウェアオフロードを無効にしてください。
+PPE で処理するパケットは CPU を通らないため、CPU で処理する次の機能とハードウェアオフロードは排他利用です。使用時はハードウェアオフロードを無効にしてください。
 
-- SQM
-- Suricata
-- 信頼する端末
+| 機能 | PPE での代替 |
+| --- | --- |
+| SQM（上りの速度制限） | `ppe-limit` |
+| SQM（下りの速度制限） | なし |
+| Suricata | なし |
+| 信頼する端末 | なし |
 
 ### 出典
 
@@ -69,7 +140,7 @@ OpenWrt PR #24178 をベースに、公開済みの修正を統合していま�
 
 ## English (about this fork)
 
-A fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 that integrates hardware offload with the Qualcomm PPE (Packet Processing Engine). Maintained by siteU. Please report problems to this fork.
+A fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community) 270102 that integrates hardware offload with the Qualcomm PPE (Packet Processing Engine). The PPE, not the CPU, handles routing and NAT. Maintained by siteU. Please report problems to this fork.
 
 ### Version
 
@@ -83,7 +154,8 @@ The Community Firmware page in LuCI labels every version string other than an of
 | --- | --- |
 | L3 offload (routing, NAT, PPPoE, IPv4 / IPv6) | Supported, disabled by default |
 | L2 offload (bridging between wired LAN ports) | Implemented, not tested on hardware, disabled by default (`l2_offload` of `qcom-ppe`) |
-| Downloads to Wi-Fi | Supported. The CPU passes packets from the PPE to Wi-Fi, so some CPU load remains |
+| Wi-Fi | Supported. For downloads, the CPU passes packets from the PPE to Wi-Fi, so some CPU load remains |
+| WAN upload rate limit | Supported, set with `ppe-limit` |
 
 ### Configuration
 
@@ -100,6 +172,22 @@ head -1 /sys/kernel/debug/ppe/flows              # prints bound:1 and failed:0
 grep -c 'packets:' /sys/kernel/debug/ppe/flows   # installed flows, 1 or more while traffic flows
 ```
 
+### Faster Wi-Fi uploads (ppe-limit)
+
+Uploads slow down when Wi-Fi clients send more than the line can carry. `ppe-limit` prevents this by limiting WAN transmission to 90% of the measured line rate with the port shaper of the PPE. SQM and CAKE run on the CPU. `ppe-limit` runs on the PPE.
+
+The firmware does not include it. Use the [installation commands](#ppe-limit-install) above.
+
+```sh
+service ppe-limit auto 90    # measure the upload and limit it to this percentage (50-100, default 90)
+service ppe-limit rate 600   # set the limit by hand (Mbps)
+service ppe-limit on         # enable, kept after a reboot
+service ppe-limit off        # disable, kept after a reboot
+service ppe-limit status     # prints qdisc tbf and offloaded while active
+```
+
+`auto` sends up to about 1 GB to `speed.cloudflare.com` while measuring.
+
 ### Test results
 
 One LN6001 on a PPPoE line.
@@ -115,11 +203,14 @@ Not tested: this 270102 build, MAP-E, DS-Lite, mesh and L2 offload.
 
 ### Mutually exclusive features
 
-Offloaded packets bypass processing on the CPU. Disable hardware offload to use any of these.
+Packets handled by the PPE bypass the CPU, so these CPU features and hardware offload are mutually exclusive. Disable hardware offload to use any of them.
 
-- SQM
-- Suricata
-- Trusted Devices
+| Feature | PPE alternative |
+| --- | --- |
+| SQM (upload rate limit) | `ppe-limit` |
+| SQM (download rate limit) | None |
+| Suricata | None |
+| Trusted Devices | None |
 
 ### Origin
 
