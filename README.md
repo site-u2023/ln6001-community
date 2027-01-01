@@ -6,7 +6,7 @@
 
 ### バージョン
 
-`r0-396cb99-ppe-270102`
+`r0-396cb99-ppe-ds-270102`
 
 LuCI の「コミュニティファームウェア」は、公式リリース以外のバージョン文字列をすべて「テスト版」と表示します。本フォークもこの表示になります。
 
@@ -16,7 +16,8 @@ LuCI の「コミュニティファームウェア」は、公式リリース以
 | --- | --- |
 | L3 オフロード（ルーティング、NAT、PPPoE、IPv4 / IPv6） | 対応。既定は無効 |
 | L2 オフロード（有線 LAN ポート間のブリッジ転送） | 実装済み、実機未検証。既定は無効（`qcom-ppe` の `l2_offload`） |
-| Wi-Fi | 対応。下りは PPE で処理したパケットを CPU 経由で Wi-Fi に渡すため、CPU 負荷は残る |
+| Wi-Fi | 対応。Direct Switch の対象外の下りは、PPE で処理したパケットを CPU 経由で Wi-Fi に渡すため、CPU 負荷は残る |
+| Direct Switch（PPE と Wi-Fi の間の直接転送） | 5 GHz / 6 GHz の上りと下りに対応。ハードウェアオフロードの有効化と連動 |
 | WAN の上り速度の調整 | 対応。`ppe-limit` で設定する |
 
 ### 設定
@@ -33,6 +34,71 @@ nft list flowtables                              # flags offload が出力され
 head -1 /sys/kernel/debug/ppe/flows              # bound:1、failed:0 が出力される
 grep -c 'packets:' /sys/kernel/debug/ppe/flows   # 登録中のフロー数。通信中は 1 以上
 ```
+
+### Direct Switch（PPE と Wi-Fi の間の直接転送）
+
+PPE と Wi-Fi チップ（QCN9274）の間で、CPU を経由せずにパケットを受け渡す機能です。LuCI で「ハードウェア フローオフロード」を有効にすると動作し、「なし」にすると停止します。
+
+| 項目 | 内容 |
+| --- | --- |
+| 対象の周波数帯 | 5 GHz、6 GHz。2.4 GHz は対象外 |
+| 対象の端末 | 5 GHz と 6 GHz の MLO 端末を含む。4 アドレス（WDS）端末は対象外 |
+| 対象の方向 | 上り、下り。メッシュ、WDS、または `multicast_to_unicast` の無効化を設定した場合は下りのみ |
+
+### 個別の切り替え（ln6001-offload）
+
+オフロード全体の有効と無効は、LuCI の設定で切り替えます。`ln6001-offload` は、LuCI で有効にしている間の動作を項目ごとに切り替えるコマンドです。
+
+```sh
+ln6001-offload                # 状態の表示
+ln6001-offload ipv6 off       # 項目をオフにする
+ln6001-offload ipv6 on        # 項目をオンにする
+ln6001-offload reset          # すべて初期値に戻す
+```
+
+| 項目 | 対象 | 初期値 | オフの時の経路 |
+| --- | --- | --- | --- |
+| `up`、`down` | インターネットへの上り、下り | オン | CPU |
+| `ipv4`、`ipv6` | IPv4、IPv6 | オン | CPU |
+| `wired`、`wifi` | 有線だけの通信、Wi-Fi 端末の通信 | オン | CPU |
+| `ds-up` | Direct Switch の上り | オン | PPE と CPU |
+| `ds-down` | Direct Switch の下り | オン | PPE と CPU |
+| `ds-mlo` | MLO 端末の Direct Switch | オン | PPE と CPU |
+
+変更は接続中の端末にも約 2 秒で適用されます。設定は再起動後と、設定を保持した `sysupgrade` 後も維持されます。
+
+#### 動作確認
+
+```sh
+ln6001-offload    # 下りで down_desc、上りで up_desc が増加する。fault 0 が正常
+```
+
+`fault 1` になると Direct Switch は停止し、再起動まで使用できません。
+
+#### 測定結果
+
+LN6001 1 台、PPPoE、Wi-Fi の下り。ファームウェアは 270102 + PPE + Direct Switch の試験版です。CPU 使用率は 4 コアの平均です。
+
+| 端末 | IP | Direct Switch | 速度 | CPU 使用率 |
+| --- | --- | --- | --- | --- |
+| PC（6 GHz、Wi-Fi 7、320 MHz） | IPv4 | 無効 | 775〜783 Mbps | 10〜19% |
+| 同上 | IPv4 | 有効 | 837 Mbps | 約 3% |
+| 同上 | IPv6 | 無効 | 760 Mbps | 10〜19% |
+| 同上 | IPv6 | 有効 | 795 Mbps | 約 3% |
+| iPhone（5 GHz、Wi-Fi 6、80 MHz） | 記録なし | 無効 | 記録なし | 約 8% |
+| 同上 | 記録なし | 有効 | 記録なし | 約 1% |
+
+未検証：長時間の負荷、5 GHz の上り、MLO、メッシュ、WDS、Wi-Fi チップの異常停止からの復旧。IPQ9574 への対応部分は、原作者が試験用（Experimental, for testing only）としています。
+
+#### 無効時の動作の変更
+
+Direct Switch のパッチにより、ハードウェアオフロードが無効の場合も次の動作が変わります。
+
+- ath12k が AP インターフェースをフローオフロードの転送先として通知する
+- 4 アドレス（WDS）端末をハードウェアオフロードの対象から除外し、認証後に WDS の設定を再適用する
+- QCN9274 の受信バッファを双方向の DMA として割り当てる
+- PPE が Wi-Fi 宛てパケットの VLAN タグを除去する
+- 起動時に Direct Switch 用のリングと 2,048 個のバッファを確保する
 
 ### Wi-Fi の上り速度の改善（ppe-limit）
 
@@ -111,6 +177,8 @@ service ppe-limit status     # qdisc tbf と offloaded が出力されれば動�
 | ファイアウォールの再読み込み 12 回 | 同上 | オフロード継続 |
 | 連続稼働 8 時間 44 分 | 同上 | カーネルエラー 0 件 |
 | 有線 LAN | 261231 + PPE パッチ | オフロード動作を確認 |
+| Direct Switch（5 GHz、6 GHz の下り） | 270102 + PPE + Direct Switch の試験版 | 動作を確認。[測定結果](#測定結果) |
+| Direct Switch（6 GHz の上り） | 同上 | みんなのネット回線速度 5 回、Speedtest 6 回を完走 |
 
 未検証：270102 ベースの本ビルド、MAP-E、DS-Lite、メッシュ、L2 オフロード。
 
@@ -136,7 +204,12 @@ OpenWrt PR #24178 をベースに、公開済みの修正を統合していま�
 | MTU、L3 テーブル、VLAN タグ、最大フレーム長の修正 | Robin L | [PR #24178 へのコメント](https://github.com/openwrt/openwrt/pull/24178#issuecomment-7966646183)、[コミット 19d7695](https://github.com/robinleblon/openwrt/commit/19d769597e54b2216a20c47e78260d21be68e076) |
 | ファイアウォール再読み込み後に旧フローが残留する問題の修正 | Akshay Kakatkar、JiaY-shi | LS3434/openwrt-sbe1v1k の[コミット f9e3426](https://github.com/LS3434/openwrt-sbe1v1k/commit/f9e34269406a286597b9e453cf5eec53538d1201) と [e78a316](https://github.com/LS3434/openwrt-sbe1v1k/commit/e78a316fb3453a19034f810f7e162d570a1ab41f)。初出の報告は [looong-cat の issue #115](https://github.com/perceival/openwrt-flint3/issues/115) |
 | Wi-Fi 宛てパケットの順序入れ替わりの修正 | Łukasz Szczur | LS3434/openwrt-sbe1v1k の[コミット 3cb578d](https://github.com/LS3434/openwrt-sbe1v1k/commit/3cb578d0fa1c0e5d5fa790563083c3b2d7d2fb48) の一部 |
-| 270102 への適合、L2 オフロードの既定無効化、PPPoE MTU への追従 | siteU | 本フォーク |
+| Direct Switch 本体 | JiaY-shi | LS3434/openwrt-sbe1v1k のコミット [93f9a01](https://github.com/LS3434/openwrt-sbe1v1k/commit/93f9a01aa6790144f8cfd323de7c0fbe74a11581)、[3f4c9f1](https://github.com/LS3434/openwrt-sbe1v1k/commit/3f4c9f1ac9da5e9419330f66438c613dfb29f84b)、[eece1d8](https://github.com/LS3434/openwrt-sbe1v1k/commit/eece1d868c0583dc3181a62683744ad606aa4563)、[26c5a80](https://github.com/LS3434/openwrt-sbe1v1k/commit/26c5a80957a4d2057038026411cd8bfed22a40dc)、[a0cee58](https://github.com/LS3434/openwrt-sbe1v1k/commit/a0cee58c5a68213cd79f13c8b9e4c7ae8bbab519)、[c344909](https://github.com/LS3434/openwrt-sbe1v1k/commit/c344909d0fd56d845d9d253b6857cf1dfb0f9b10)、[1a49197](https://github.com/LS3434/openwrt-sbe1v1k/commit/1a49197580d5551c56291010ec1c5070851d5025) |
+| Direct Switch の IPQ9574 対応、周波数帯の選択、複数リンクの AP への対応 | Łukasz Szczur | LS3434/openwrt-sbe1v1k のコミット [e2b1e31](https://github.com/LS3434/openwrt-sbe1v1k/commit/e2b1e31b85e07f477e7726aa7ac6ceb513939aa2)、[f687d2c](https://github.com/LS3434/openwrt-sbe1v1k/commit/f687d2c2211c33d3cb7f1b206bc54b54ee65caec)、[bfb2941](https://github.com/LS3434/openwrt-sbe1v1k/commit/bfb2941d7c24eeda90263b170deccdd95b92b91e) |
+| MLO 端末の Direct Switch 対応、切断した端末のフレームの扱い（方式を参考に書き直し） | ViKing | VIKINGYFY/immortalwrt の[コミット 7bc6567](https://github.com/VIKINGYFY/immortalwrt/commit/7bc656729fae85d3222559bb8602f0b912d58af8) |
+| Direct Switch の上りに必要な受信形式 | Łukasz Szczur | LS3434/openwrt-sbe1v1k の[コミット 494fd54](https://github.com/LS3434/openwrt-sbe1v1k/commit/494fd548ccd20a50338458030e72aee78a42fb8c) |
+| 受信ディスクリプターのサービスコード | JiaY-shi | LS3434/openwrt-sbe1v1k の[コミット 720f5ac](https://github.com/LS3434/openwrt-sbe1v1k/commit/720f5ac05e8bed52271e7cf79a81ad85729dfc9c) |
+| 270102 への適合、L2 オフロードの既定無効化、PPPoE MTU への追従、`ln6001-offload` | siteU | 本フォーク |
 
 ## English (about this fork)
 
@@ -144,7 +217,7 @@ A fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community
 
 ### Version
 
-`r0-396cb99-ppe-270102`
+`r0-396cb99-ppe-ds-270102`
 
 The Community Firmware page in LuCI labels every version string other than an official release as a test build. This fork is shown that way too.
 
@@ -154,7 +227,8 @@ The Community Firmware page in LuCI labels every version string other than an of
 | --- | --- |
 | L3 offload (routing, NAT, PPPoE, IPv4 / IPv6) | Supported, disabled by default |
 | L2 offload (bridging between wired LAN ports) | Implemented, not tested on hardware, disabled by default (`l2_offload` of `qcom-ppe`) |
-| Wi-Fi | Supported. For downloads, the CPU passes packets from the PPE to Wi-Fi, so some CPU load remains |
+| Wi-Fi | Supported. For downloads without Direct Switch, the CPU passes packets from the PPE to Wi-Fi, so some CPU load remains |
+| Direct Switch (PPE and Wi-Fi without the CPU) | Supported for 5 GHz and 6 GHz uploads and downloads, follows hardware offloading |
 | WAN upload rate limit | Supported, set with `ppe-limit` |
 
 ### Configuration
@@ -171,6 +245,71 @@ nft list flowtables                              # prints flags offload
 head -1 /sys/kernel/debug/ppe/flows              # prints bound:1 and failed:0
 grep -c 'packets:' /sys/kernel/debug/ppe/flows   # installed flows, 1 or more while traffic flows
 ```
+
+### Direct Switch (PPE and Wi-Fi without the CPU)
+
+Passes packets between the PPE and the Wi-Fi chip (QCN9274) without the CPU. It runs while hardware flow offloading is selected in LuCI and stops when offloading is set to none.
+
+| Item | Details |
+| --- | --- |
+| Bands | 5 GHz and 6 GHz. Not 2.4 GHz |
+| Stations | Includes MLO stations on 5 GHz and 6 GHz. Not four-address (WDS) stations |
+| Direction | Uploads and downloads. Downloads only when mesh, WDS or `multicast_to_unicast` off is configured |
+
+### Individual settings (ln6001-offload)
+
+LuCI turns offloading as a whole on and off. `ln6001-offload` changes single items while it is on.
+
+```sh
+ln6001-offload                # show the state
+ln6001-offload ipv6 off       # turn an item off
+ln6001-offload ipv6 on        # turn an item on
+ln6001-offload reset          # restore the defaults
+```
+
+| Item | Traffic | Default | Path when off |
+| --- | --- | --- | --- |
+| `up`, `down` | To and from the internet | On | CPU |
+| `ipv4`, `ipv6` | IPv4, IPv6 | On | CPU |
+| `wired`, `wifi` | Without and with a Wi-Fi station | On | CPU |
+| `ds-up` | Direct Switch uploads | On | PPE and CPU |
+| `ds-down` | Direct Switch downloads | On | PPE and CPU |
+| `ds-mlo` | Direct Switch for MLO stations | On | PPE and CPU |
+
+A change applies to connected stations within about 2 seconds. The settings are kept after a reboot and after a `sysupgrade` that keeps settings.
+
+#### Verification
+
+```sh
+ln6001-offload    # down_desc rises during downloads, up_desc during uploads, fault 0 is normal
+```
+
+With `fault 1`, Direct Switch has stopped and stays unavailable until a reboot.
+
+#### Measurements
+
+One LN6001, PPPoE, downloads over Wi-Fi. The firmware was a test build of 270102 + PPE + Direct Switch. CPU use is the average of four cores.
+
+| Station | IP | Direct Switch | Throughput | CPU use |
+| --- | --- | --- | --- | --- |
+| PC (6 GHz, Wi-Fi 7, 320 MHz) | IPv4 | Off | 775-783 Mbps | 10-19% |
+| Same | IPv4 | On | 837 Mbps | About 3% |
+| Same | IPv6 | Off | 760 Mbps | 10-19% |
+| Same | IPv6 | On | 795 Mbps | About 3% |
+| iPhone (5 GHz, Wi-Fi 6, 80 MHz) | Not recorded | Off | Not recorded | About 8% |
+| Same | Not recorded | On | Not recorded | About 1% |
+
+Not tested: sustained load, 5 GHz uploads, MLO, mesh, WDS and recovery from a Wi-Fi firmware crash. The author of the IPQ9574 support marks it "Experimental, for testing only".
+
+#### Changes while disabled
+
+The Direct Switch patches also change the following while hardware offloading is off.
+
+- ath12k reports its AP interfaces as destinations for flow offload
+- Four-address (WDS) stations are excluded from hardware offload, and their WDS setup is applied again after authorization
+- Receive buffers of the QCN9274 are mapped for DMA in both directions
+- The PPE removes VLAN tags from packets to Wi-Fi
+- The rings and 2,048 buffers of Direct Switch are allocated at boot
 
 ### Faster Wi-Fi uploads (ppe-limit)
 
@@ -198,6 +337,8 @@ One LN6001 on a PPPoE line.
 | 12 firewall reloads | Same | Offload continued |
 | 8 hours 44 minutes of uptime | Same | No kernel errors |
 | Wired LAN | 261231 + PPE patches | Offloaded |
+| Direct Switch (5 GHz and 6 GHz downloads) | Test build of 270102 + PPE + Direct Switch | Working, see [Measurements](#measurements) |
+| Direct Switch (6 GHz uploads) | Same | Completed 5 runs of minsoku.net and 6 runs of Speedtest |
 
 Not tested: this 270102 build, MAP-E, DS-Lite, mesh and L2 offload.
 
@@ -223,7 +364,12 @@ Based on OpenWrt PR #24178 with published fixes. Each patch keeps its original a
 | MTU, L3 tables, VLAN tag and frame limits | Robin L | [Comment on PR #24178](https://github.com/openwrt/openwrt/pull/24178#issuecomment-7966646183), [commit 19d7695](https://github.com/robinleblon/openwrt/commit/19d769597e54b2216a20c47e78260d21be68e076) |
 | Stale hardware flows after a firewall reload | Akshay Kakatkar, JiaY-shi | LS3434/openwrt-sbe1v1k [commit f9e3426](https://github.com/LS3434/openwrt-sbe1v1k/commit/f9e34269406a286597b9e453cf5eec53538d1201) and [e78a316](https://github.com/LS3434/openwrt-sbe1v1k/commit/e78a316fb3453a19034f810f7e162d570a1ab41f), first reported by looong-cat in [issue #115](https://github.com/perceival/openwrt-flint3/issues/115) |
 | Order of packets forwarded to Wi-Fi | Łukasz Szczur | Part of LS3434/openwrt-sbe1v1k [commit 3cb578d](https://github.com/LS3434/openwrt-sbe1v1k/commit/3cb578d0fa1c0e5d5fa790563083c3b2d7d2fb48) |
-| Adaptation to this tree, L2 off by default, negotiated PPPoE MTU | siteU | This fork |
+| Direct Switch | JiaY-shi | LS3434/openwrt-sbe1v1k commits [93f9a01](https://github.com/LS3434/openwrt-sbe1v1k/commit/93f9a01aa6790144f8cfd323de7c0fbe74a11581), [3f4c9f1](https://github.com/LS3434/openwrt-sbe1v1k/commit/3f4c9f1ac9da5e9419330f66438c613dfb29f84b), [eece1d8](https://github.com/LS3434/openwrt-sbe1v1k/commit/eece1d868c0583dc3181a62683744ad606aa4563), [26c5a80](https://github.com/LS3434/openwrt-sbe1v1k/commit/26c5a80957a4d2057038026411cd8bfed22a40dc), [a0cee58](https://github.com/LS3434/openwrt-sbe1v1k/commit/a0cee58c5a68213cd79f13c8b9e4c7ae8bbab519), [c344909](https://github.com/LS3434/openwrt-sbe1v1k/commit/c344909d0fd56d845d9d253b6857cf1dfb0f9b10) and [1a49197](https://github.com/LS3434/openwrt-sbe1v1k/commit/1a49197580d5551c56291010ec1c5070851d5025) |
+| Direct Switch on IPQ9574, band selection and multi-link APs | Łukasz Szczur | LS3434/openwrt-sbe1v1k commits [e2b1e31](https://github.com/LS3434/openwrt-sbe1v1k/commit/e2b1e31b85e07f477e7726aa7ac6ceb513939aa2), [f687d2c](https://github.com/LS3434/openwrt-sbe1v1k/commit/f687d2c2211c33d3cb7f1b206bc54b54ee65caec) and [bfb2941](https://github.com/LS3434/openwrt-sbe1v1k/commit/bfb2941d7c24eeda90263b170deccdd95b92b91e) |
+| Direct Switch for MLO stations and frames of departed stations (rewritten after this approach) | ViKing | VIKINGYFY/immortalwrt [commit 7bc6567](https://github.com/VIKINGYFY/immortalwrt/commit/7bc656729fae85d3222559bb8602f0b912d58af8) |
+| Receive format needed for Direct Switch uploads | Łukasz Szczur | LS3434/openwrt-sbe1v1k [commit 494fd54](https://github.com/LS3434/openwrt-sbe1v1k/commit/494fd548ccd20a50338458030e72aee78a42fb8c) |
+| Service code of the receive descriptor | JiaY-shi | LS3434/openwrt-sbe1v1k [commit 720f5ac](https://github.com/LS3434/openwrt-sbe1v1k/commit/720f5ac05e8bed52271e7cf79a81ad85729dfc9c) |
+| Adaptation to this tree, L2 off by default, negotiated PPPoE MTU, `ln6001-offload` | siteU | This fork |
 
 ---
 
