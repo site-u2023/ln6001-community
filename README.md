@@ -180,7 +180,7 @@ service ppe-limit status     # qdisc tbf と offloaded が出力されれば動�
 | Direct Switch（5 GHz、6 GHz の下り） | 270102 + PPE + Direct Switch の試験版 | 動作を確認。[測定結果](#測定結果) |
 | Direct Switch（6 GHz の上り） | 同上 | みんなのネット回線速度 5 回、Speedtest 6 回を完走 |
 
-未検証：270102 ベースの本ビルド、MAP-E、DS-Lite、メッシュ、L2 オフロード。
+未検証：MAP-E、DS-Lite、メッシュ、L2 オフロード。
 
 ### 排他利用
 
@@ -340,7 +340,7 @@ One LN6001 on a PPPoE line.
 | Direct Switch (5 GHz and 6 GHz downloads) | Test build of 270102 + PPE + Direct Switch | Working, see [Measurements](#measurements) |
 | Direct Switch (6 GHz uploads) | Same | Completed 5 runs of minsoku.net and 6 runs of Speedtest |
 
-Not tested: this 270102 build, MAP-E, DS-Lite, mesh and L2 offload.
+Not tested: MAP-E, DS-Lite, mesh and L2 offload.
 
 ### Mutually exclusive features
 
