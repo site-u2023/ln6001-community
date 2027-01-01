@@ -1,0 +1,57 @@
+From: JiaY-shi <shi05275@163.com>
+Subject: [PATCH] wifi: ath12k: authorize authenticated four-address AP peers
+
+A four-address EAPOL handshake may reach hostapd through the firmware
+unauthenticated-WDS exception path. Explicitly authorize an AP WDS peer
+in firmware after hostapd has authorized it. Handle both early and late
+AP/VLAN assignment without admitting data before userspace authorization.
+
+[siteU: Taken from
+https://github.com/LS3434/openwrt-sbe1v1k/commit/c344909d0fd56d845d9d253b6857cf1dfb0f9b10.
+Context and line offsets follow this tree.]
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 126b3e760de9..25883a85279c 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -6632,6 +6632,7 @@ static int ath12k_mac_sta_set_4addr(struct wiphy *wiphy, struct ath12k_sta *ahst
+ 	struct ath12k_dp *dp;
+ 	unsigned long links;
+ 	struct ath12k *ar;
++	bool authorized;
+ 	u8 link_id;
+ 	int ret;
+ 
+@@ -6696,6 +6697,7 @@ skip_nawds:
+ 		if (peer && peer->dp_peer) {
+ 			peer->dp_peer->ucast_ra_only = true;
+ 			peer->dp_peer->use_4addr = true;
++			authorized = peer->is_authorized;
+ 		} else {
+ 			spin_unlock_bh(&dp->dp_lock);
+ 			ath12k_warn(ar->ab, "failed to find DP peer for %pM\n",
+@@ -6704,6 +6706,22 @@ skip_nawds:
+ 		}
+ 
+ 		spin_unlock_bh(&dp->dp_lock);
++
++		/* Firmware can deliver the four-address EAPOL exchange through
++		 * the unauthenticated-WDS exception path. Once hostapd has
++		 * authorized the peer, explicitly authorize its WDS data path.
++		 */
++		if (ath12k_ahvif_to_vif(ahvif)->type == NL80211_IFTYPE_AP &&
++		    authorized) {
++			ret = ath12k_wmi_set_peer_param(ar, arsta->addr,
++							arvif->vdev_id,
++							WMI_PEER_AUTHORIZE, 1);
++			if (ret) {
++				ath12k_warn(ar->ab, "failed to authorize WDS peer %pM: %d\n",
++					    arsta->addr, ret);
++				return ret;
++			}
++		}
+ 	}
+ 
+ 	return 0;

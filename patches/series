@@ -10,6 +10,8 @@ apply 10040-ln6001-community-ab-stock-recovery.patch
 # 2xxxx Drivers and wireless stack
 # LN6001 #25449 qualcommbe: add Wi-Fi support for Linksys Velop WRT Pro 7 (LN6001/MBE70)
 apply 20040-ln6001-wireless-drivers-PR25449.patch
+# Direct Switch build option, after JiaY-shi and Łukasz Szczur
+apply 20050-general-ath12k-build-Direct-Switch.patch
 replace 20327-net-ethernet-qualcomm-Add-phylink-support-for-PPE-MA.patch target/linux/qualcommbe/patches-6.18/0327-net-ethernet-qualcomm-Add-phylink-support-for-PPE-MA.patch
 # Upstream general #25569 qualcommbe: fix three bugs in the PPE EDMA driver, by Timofey Maykov (two of three)
 copy 20363-general-ppe-fix-NAPI-disable-hang-PR25569.patch target/linux/qualcommbe/patches-6.18/0363-net-ethernet-qualcomm-ppe-fix-NAPI-disable-hang.patch
@@ -74,8 +76,17 @@ copy 20528-general-ppe-make-bridge-offload-optional.patch target/linux/qualcommb
 copy 20529-general-ppe-drain-flows-on-last-unbind.patch target/linux/qualcommbe/patches-6.18/0529-net-ethernet-qualcomm-ppe-drain-flows-on-last-unbind.patch
 # Fork only, by siteU
 copy 20530-general-ppe-follow-the-negotiated-PPPoE-MTU.patch target/linux/qualcommbe/patches-6.18/0530-net-ethernet-qualcomm-ppe-follow-the-negotiated-PPPoE-MTU.patch
+# Direct Switch by JiaY-shi, from LS3434/openwrt-sbe1v1k
+copy 20542-general-ppe-add-direct-switch-ring-transport.patch target/linux/qualcommbe/patches-6.18/0542-net-ethernet-qualcomm-ppe-add-direct-switch-ring-transport.patch
+copy 20543-general-ppe-coalesce-DS-index-retries.patch target/linux/qualcommbe/patches-6.18/0543-net-ethernet-qualcomm-ppe-coalesce-DS-index-retries.patch
+copy 20544-general-ppe-wake-stalled-DS-refill.patch target/linux/qualcommbe/patches-6.18/0544-net-ethernet-qualcomm-ppe-wake-stalled-DS-refill.patch
+copy 20545-general-ppe-expose-DS-availability.patch target/linux/qualcommbe/patches-6.18/0545-net-ethernet-qualcomm-ppe-expose-DS-availability.patch
 # Fix for #24178 by Łukasz Szczur, from LS3434/openwrt-sbe1v1k
 copy 20551-general-ppe-set-the-network-header-of-virtual-port-frames.patch target/linux/qualcommbe/patches-6.18/0551-net-ethernet-qualcomm-ppe-set-the-network-header-of-virtual-port-frames.patch
+# Direct Switch on IPQ9574 by Łukasz Szczur, from LS3434/openwrt-sbe1v1k
+copy 20556-general-ppe-support-direct-switch-on-IPQ9574.patch target/linux/qualcommbe/patches-6.18/0556-net-ethernet-qualcomm-ppe-support-direct-switch-on-IPQ9574.patch
+copy 20558-general-ppe-remove-VLAN-tags-at-virtual-port-egress.patch target/linux/qualcommbe/patches-6.18/0558-net-ethernet-qualcomm-ppe-remove-VLAN-tags-at-virtual-port-egress.patch
+copy 20559-general-ppe-allow-a-virtual-port-per-radio.patch target/linux/qualcommbe/patches-6.18/0559-net-ethernet-qualcomm-ppe-allow-a-virtual-port-per-radio.patch
 # Upstream 611, general #27943 mac80211: preserve DFS state on regulatory domain reapplication
 copy 20611-general-cfg80211-dfs-PR27943.patch package/kernel/mac80211/patches/subsys/611-wifi-cfg80211-preserve-dfs-and-radar-state.patch
 # Upstream general #24178 [RFC] qualcommbe: add PPE offload support, by Kenneth Kasilag
@@ -83,6 +94,21 @@ copy 20767-general-flow-offload-publish-lwt-tunnel-metadata-PR24178.patch target
 copy 20768-general-ppp-publish-channel-lifecycle-events-PR24178.patch target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch
 copy 20769-general-ip6-tunnel-publish-flow-offload-parameters-PR24178.patch target/linux/generic/hack-6.18/769-net-ip6-tunnel-publish-flow-offload-parameters.patch
 replace 20901-general-debloat-sock-diag-PR24178.patch target/linux/generic/hack-6.18/901-debloat_sock_diag.patch
+# Direct Switch by JiaY-shi, from LS3434/openwrt-sbe1v1k
+copy 20905-01-general-ath12k-wifi7-resolve-AP-forward-path-for-hardware-offload.patch package/kernel/mac80211/patches/ath12k/905-01-ath12k-wifi7-resolve-AP-forward-path-for-hardware-offload.patch
+copy 20906-01-general-ath12k-add-native-PPE-direct-switch.patch package/kernel/mac80211/patches/ath12k/906-01-wifi-ath12k-add-native-PPE-direct-switch.patch
+copy 20906-02-general-ath12k-fix-IPQ5332-REO-register-offsets.patch package/kernel/mac80211/patches/ath12k/906-02-wifi-ath12k-fix-IPQ5332-REO-register-offsets.patch
+copy 20906-03-general-ath12k-batch-native-Direct-Switch-RX-recycling.patch package/kernel/mac80211/patches/ath12k/906-03-wifi-ath12k-batch-native-Direct-Switch-RX-recycling.patch
+copy 20906-04-general-ath12k-amortize-native-Direct-Switch-TX-polls.patch package/kernel/mac80211/patches/ath12k/906-04-wifi-ath12k-amortize-native-Direct-Switch-TX-polls.patch
+copy 20906-05-general-ath12k-notify-PPE-on-DS-buffer-returns.patch package/kernel/mac80211/patches/ath12k/906-05-wifi-ath12k-notify-PPE-on-DS-buffer-returns.patch
+copy 20906-06-general-ath12k-auto-enable-supported-native-Direct-Switch.patch package/kernel/mac80211/patches/ath12k/906-06-wifi-ath12k-auto-enable-supported-native-Direct-Switch.patch
+copy 20906-07-general-ath12k-keep-four-address-peers-on-mac80211.patch package/kernel/mac80211/patches/ath12k/906-07-wifi-ath12k-keep-four-address-peers-on-mac80211.patch
+copy 20906-08-general-ath12k-restore-WDS-after-peer-authorization.patch package/kernel/mac80211/patches/ath12k/906-08-wifi-ath12k-restore-WDS-after-peer-authorization.patch
+copy 20906-09-general-ath12k-authorize-authenticated-WDS-peers.patch package/kernel/mac80211/patches/ath12k/906-09-wifi-ath12k-authorize-authenticated-WDS-peers.patch
+# Direct Switch on IPQ9574 by Łukasz Szczur, from LS3434/openwrt-sbe1v1k
+copy 20911-general-ath12k-select-the-band-using-Direct-Switch.patch package/kernel/mac80211/patches/ath12k/911-wifi-ath12k-select-the-band-using-Direct-Switch.patch
+copy 20912-general-ath12k-allow-Direct-Switch-on-several-bands.patch package/kernel/mac80211/patches/ath12k/912-wifi-ath12k-allow-Direct-Switch-on-several-bands.patch
+copy 20913-general-ath12k-use-Direct-Switch-on-multi-link-APs.patch package/kernel/mac80211/patches/ath12k/913-wifi-ath12k-use-Direct-Switch-on-multi-link-APs.patch
 copy 20957-wifi-ath11k-ln6001-use-regional-regdb.patch package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-ln6001-use-regional-regdb.patch
 # 3xxxx Packages and feeds
 copy 30010-feeds.patch community/feeds.patch

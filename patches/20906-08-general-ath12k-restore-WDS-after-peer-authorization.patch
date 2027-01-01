@@ -1,0 +1,41 @@
+From: JiaY-shi <shi05275@163.com>
+Subject: [PATCH] wifi: ath12k: restore requested WDS mode after peer authorization
+
+hostapd may move a station into its four-address AP/VLAN before applying
+the association and authorization parameters. The driver caches that WDS
+has been enabled, but subsequent firmware peer setup can leave data
+frames hitting the unauthenticated-WDS error path.
+
+Reapply a previously requested four-address configuration after peer
+authorization. Keep the Direct Switch exclusion in effect across either
+ordering of VLAN assignment and authorization.
+
+[siteU: Taken from
+https://github.com/LS3434/openwrt-sbe1v1k/commit/c344909d0fd56d845d9d253b6857cf1dfb0f9b10.
+Context and line offsets follow this tree.]
+
+Signed-off-by: JiaY-shi <shi05275@163.com>
+---
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index dcf76a87704f..126b3e760de9 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -7388,6 +7388,18 @@ static int ath12k_mac_handle_link_sta_state(struct ieee80211_hw *hw,
+ 				    arsta->addr);
+ 			goto exit;
+ 		}
++		/* hostapd can assign the AP/VLAN before the station association
++		 * parameters reach firmware. Reapply WDS after authorization so
++		 * peer association cannot leave the requested mode ineffective.
++		 */
++		if (arsta->ahsta->enable_4addr) {
++			ret = ath12k_mac_sta_set_4addr(hw->wiphy, arsta->ahsta);
++			if (ret) {
++				ath12k_warn(ab, "Failed to restore 4addr station %pM: %d\n",
++					    arsta->addr, ret);
++				goto exit;
++			}
++		}
+ 		if (ath12k_ab_to_dp(ab)->ops->ds_sta_state) {
+ 			int ds_ret;
+ 

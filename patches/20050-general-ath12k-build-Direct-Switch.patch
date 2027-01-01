@@ -1,0 +1,38 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 21:30:00 +0900
+Subject: [PATCH] mac80211: ath12k: build Direct Switch on qualcommbe
+
+Enable ATH12K_PPE_DS_SUPPORT for qualcommbe and let kmod-ath12k depend on
+kmod-qcom-ppe there, whose symbols ath12k_wifi7 then uses.
+
+The option follows a commit by JiaY-shi, the dependency one by Łukasz
+Szczur. Their other changes to ath.mk are left out.
+
+https://github.com/LS3434/openwrt-sbe1v1k/commit/3f4c9f1ac9da5e9419330f66438c613dfb29f84b
+https://github.com/LS3434/openwrt-sbe1v1k/commit/f7c65906f4f8edc1774ab4b11447b95fc5d64d6e
+
+Assisted-by: Claude
+---
+diff --git a/package/kernel/mac80211/ath.mk b/package/kernel/mac80211/ath.mk
+--- a/package/kernel/mac80211/ath.mk
++++ b/package/kernel/mac80211/ath.mk
+@@ -70,6 +70,10 @@
+ config-$(call config_package,ath11k-pci) += ATH11K_PCI
+ config-$(call config_package,ath12k) += ATH12K
+ 
++ifdef CONFIG_PACKAGE_kmod-ath12k
++  config-$(CONFIG_TARGET_qualcommbe) += ATH12K_PPE_DS_SUPPORT
++endif
++
+ config-$(call config_package,ath5k) += ATH5K ATH5K_PCI
+ 
+ config-$(call config_package,ath6kl) += ATH6KL
+@@ -373,7 +377,7 @@
+   TITLE:=Qualcomm 802.11be wireless chipset support
+   URL:=https://wireless.wiki.kernel.org/en/users/drivers/ath12k
+   DEPENDS+= @PCI_SUPPORT +kmod-ath +@DRIVER_11AC_SUPPORT +@DRIVER_11AX_SUPPORT \
+-  +kmod-qrtr-mhi \
++  +kmod-qrtr-mhi +TARGET_qualcommbe:kmod-qcom-ppe \
+   +kmod-qcom-qmi-helpers +@DRIVER_11BE_SUPPORT \
+   +ATH12K_THERMAL:kmod-hwmon-core +ATH12K_THERMAL:kmod-thermal
+   FILES:= \
