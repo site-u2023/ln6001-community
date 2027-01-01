@@ -1,0 +1,46 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 00:30:00 +0900
+Subject: [PATCH] wifi: ath12k: enlarge the Direct Switch receive ring
+
+The REO2PPE ring has 1024 entries, but a device can have up to 12288
+receive buffers, rx_desc_count, in use. When the PPE drains uploads more
+slowly than the radio receives them, the ring fills up before the buffers
+run out, and REO has to hold back every radio of the device. With 8192
+entries the ring still filled up in a test.
+
+Use 16384 entries for REO2PPE and the matching EDMA completion ring, so
+that the buffers run out first. REO has 20-bit word pointers and EDMA has
+16-bit indices. The rings for downloads keep their size.
+
+Assisted-by: Claude
+Signed-off-by: siteU <site-u2023@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
+@@ -26,6 +26,8 @@
+ #include "ppe_ds.h"
+ 
+ #define ATH12K_DS_RING_ENTRIES 1024
++/* More than rx_desc_count, so that the buffers run out before the ring fills. */
++#define ATH12K_DS_REO_RING_ENTRIES 16384
+ #define ATH12K_DS_BUFFER_COUNT 2048
+ #define ATH12K_DS_BUFFER_SIZE 2048
+ #define ATH12K_DS_VP_COUNT 8
+@@ -1390,7 +1392,7 @@
+ 		goto fail;
+ 	ds->tcl_ready = true;
+ 	ret = ath12k_dp_srng_setup(dp->ab, &ds->reo, HAL_REO2PPE, 0, 0,
+-				   ATH12K_DS_RING_ENTRIES);
++				   ATH12K_DS_REO_RING_ENTRIES);
+ 	if (ret)
+ 		goto fail;
+ 	ds->reo_ready = true;
+@@ -1405,7 +1407,7 @@
+ 	config.ppe2tcl = ath12k_ds_srng(ds, &ds->tcl)->ring_base_paddr;
+ 	config.reo2ppe = ath12k_ds_srng(ds, &ds->reo)->ring_base_paddr;
+ 	config.ppe2tcl_count = ATH12K_DS_RING_ENTRIES;
+-	config.reo2ppe_count = ATH12K_DS_RING_ENTRIES;
++	config.reo2ppe_count = ATH12K_DS_REO_RING_ENTRIES;
+ 	config.buffer_size = ATH12K_DS_BUFFER_SIZE;
+ 	ds->handle = qcom_ppe_ds_register(&config);
+ 	if (IS_ERR(ds->handle)) {

@@ -1,0 +1,659 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:00:00 +0900
+Subject: [PATCH] net: ethernet: qualcomm: ppe: exclude kinds of flows from the
+ offload
+
+Add the parameter offload_off, which keeps flows in software by direction,
+IP version, and whether a wireless station takes part. Installed flows go
+back to software at once. wan_ports names the ports which decide on the
+direction.
+
+Tell Direct Switch whether flows are offloaded at all, so that it follows
+the offload setting of the firewall. Do not treat frames that Direct Switch
+hands back as a miss of an injected frame, which would end the offload of
+other uplink frames, and pass EAPOL frames to the Wi-Fi driver.
+
+The service code in the RX descriptor is taken from "net: ethernet:
+qualcomm: ppe: trace VP host receives" in LS3434/openwrt-sbe1v1k.
+
+Assisted-by: Claude
+Signed-off-by: siteU <site-u2023@users.noreply.github.com>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_rx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_rx.c
+@@ -20,6 +20,7 @@
+ #include "edma_port.h"
+ #include "ppe.h"
+ #include "ppe_regs.h"
++#include "ppe_ds.h"
+ #include "ppe_vp.h"
+ 
+ /* Both the single- and multi-buffer receive paths deliver virtual-port
+@@ -181,7 +182,9 @@ static void edma_rx_vp_punt_finish(struc
+ 	if (edma_rx_deliver_vp(rxdesc_pri, skb))
+ 		return;
+ 
+-	if (unlikely(!ppe_vp_rx_fallback(edma_ctx->ppe_dev, vp, skb)))
++	if (unlikely(!ppe_vp_rx_fallback(edma_ctx->ppe_dev, vp, skb,
++					 EDMA_RXDESC_SERVICE_CODE_GET(rxdesc_pri) ==
++					 PPE_DS_SERVICE_CODE)))
+ 		dev_kfree_skb_any(skb);
+ }
+ 
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_rx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_rx.h
+@@ -58,6 +58,11 @@
+ 			((le32_to_cpu((__force __le32)((desc)->word5))) & \
+ 			EDMA_RXDESC_PACKET_LEN_MASK); })
+ 
++#define EDMA_RXDESC_SERVICE_CODE_MASK	GENMASK(24, 16)
++#define EDMA_RXDESC_SERVICE_CODE_GET(desc) \
++	FIELD_GET(EDMA_RXDESC_SERVICE_CODE_MASK, \
++		  le32_to_cpu((__force __le32)(desc)->word1))
++
+ #define EDMA_RXDESC_MORE_BIT_MASK		0x40000000
+ #define EDMA_RXDESC_MORE_BIT_GET(desc)		((le32_to_cpu((__force __le32)((desc)->word1))) & \
+ 						EDMA_RXDESC_MORE_BIT_MASK)
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_ds.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_ds.c
+@@ -124,6 +124,55 @@ bool qcom_ppe_ds_available(void)
+ }
+ EXPORT_SYMBOL_GPL(qcom_ppe_ds_available);
+ 
++unsigned int qcom_ppe_ds_usable(void)
++{
++	unsigned int usable = 0;
++	unsigned long flags;
++
++	spin_lock_irqsave(&ppe_ds_fault_lock, flags);
++	if (ppe_ds_provider)
++		usable = ppe_flowtable_ds_usable(ppe_ds_provider->ppe_dev);
++	spin_unlock_irqrestore(&ppe_ds_fault_lock, flags);
++
++	return usable;
++}
++EXPORT_SYMBOL_GPL(qcom_ppe_ds_usable);
++
++void ppe_ds_policy_notify(void)
++{
++	struct qcom_ppe_ds *ds;
++	unsigned long flags;
++	int i;
++
++	spin_lock_irqsave(&ppe_ds_fault_lock, flags);
++	for (i = 0; ppe_ds_provider && i < PPE_DS_NODES; i++) {
++		ds = ppe_ds_provider->nodes[i];
++		if (ds && ds->cfg.ops->policy_changed)
++			ds->cfg.ops->policy_changed(ds->cfg.priv);
++	}
++	spin_unlock_irqrestore(&ppe_ds_fault_lock, flags);
++}
++
++static bool (*ppe_ds_pae_handler)(struct net_device *dev, struct sk_buff *skb);
++
++void qcom_ppe_ds_set_pae_rx(bool (*rx)(struct net_device *dev, struct sk_buff *skb))
++{
++	WRITE_ONCE(ppe_ds_pae_handler, rx);
++	if (!rx)
++		synchronize_net();
++}
++EXPORT_SYMBOL_GPL(qcom_ppe_ds_set_pae_rx);
++
++/* Called within an RCU read-side critical section. */
++bool ppe_ds_pae_rx(struct net_device *dev, struct sk_buff *skb)
++{
++	bool (*rx)(struct net_device *dev, struct sk_buff *skb);
++
++	rx = READ_ONCE(ppe_ds_pae_handler);
++
++	return rx && rx(dev, skb);
++}
++
+ static u32 ppe_ds_read(struct qcom_ppe_ds *ds, u32 reg)
+ {
+ 	u32 value = 0;
+@@ -1034,7 +1083,7 @@ DEFINE_SHOW_ATTRIBUTE(ppe_ds_stats);
+ int ppe_ds_setup(struct ppe_device *ppe_dev)
+ {
+ 	static const char * const irq_names[] = { "rxdesc", "rxfill", "txcmpl" };
+-	struct ppe_sc_cfg sc = { .next_service_code = 12 };
++	struct ppe_sc_cfg sc = { .next_service_code = PPE_DS_SERVICE_CODE };
+ 	struct ppe_ds_provider *provider;
+ 	struct device_node *np;
+ 	unsigned long flags;
+@@ -1062,7 +1111,7 @@ int ppe_ds_setup(struct ppe_device *ppe_
+ 	set_bit(PPE_SC_BYPASS_EGRESS_SOURCE_FLTR, sc.bitmaps.egress);
+ 	set_bit(PPE_SC_BYPASS_EGRESS_BRIDGING_FWD, sc.bitmaps.egress);
+ 	set_bit(PPE_SC_BYPASS_EGRESS_L2_SOURCE_SECURITY, sc.bitmaps.egress);
+-	ret = ppe_sc_config_set(ppe_dev, 12, sc);
++	ret = ppe_sc_config_set(ppe_dev, PPE_DS_SERVICE_CODE, sc);
+ 	if (ret)
+ 		goto free_provider;
+ 	/* Isolate DS queue offsets from the CPU RSS profile. Both priority and
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_ds.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_ds.h
+@@ -2,10 +2,19 @@
+ #ifndef _QCOM_PPE_DS_INTERNAL_H
+ #define _QCOM_PPE_DS_INTERNAL_H
+ 
++#include <linux/types.h>
++
++struct net_device;
+ struct ppe_device;
++struct sk_buff;
++
++/* Service code of the frames which a Wi-Fi chip hands to the PPE. */
++#define PPE_DS_SERVICE_CODE	12
+ 
+ int ppe_ds_setup(struct ppe_device *ppe_dev);
+ void ppe_ds_destroy(struct ppe_device *ppe_dev);
+ void ppe_ds_dma_error(struct ppe_device *ppe_dev);
++void ppe_ds_policy_notify(void);
++bool ppe_ds_pae_rx(struct net_device *dev, struct sk_buff *skb);
+ 
+ #endif
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.c
+@@ -28,6 +28,8 @@
+ #include <linux/rhashtable.h>
+ #include <linux/rtnetlink.h>
+ #include <linux/seq_file.h>
++#include <linux/soc/qcom/ppe-ds.h>
++#include <linux/string.h>
+ #include <linux/tc_act/tc_csum.h>
+ #include <net/flow_offload.h>
+ #include <net/ip6_tunnel.h>
+@@ -41,6 +43,7 @@
+ #include "edma_port.h"
+ #include "ppe.h"
+ #include "ppe_config.h"
++#include "ppe_ds.h"
+ #include "ppe_flow.h"
+ #include "ppe_flowtable.h"
+ #include "ppe_vp.h"
+@@ -191,6 +194,7 @@ struct ppe_ft_flow {
+ 	int ivp;
+ 	struct ppe_vp_flow vp_flow;
+ 	u8 eport;
++	u8 class;
+ 	u32 packets;
+ 	u64 bytes;
+ };
+@@ -274,6 +278,8 @@ struct ppe_flowtable {
+ 	struct dentry *debugfs_rows;
+ 	struct dentry *debugfs_pipeline;
+ 	struct dentry *debugfs_reasons;
++	struct dentry *debugfs_policy;
++	bool bound;
+ 	atomic_long_t replace_calls;
+ 	atomic_long_t replace_unsupported;
+ 	atomic_long_t replace_failed;
+@@ -292,6 +298,111 @@ struct ppe_flowtable {
+ 	struct list_head block_cb_list;
+ };
+ 
++/* What a flow carries. A flow is only offloaded if none of its classes is
++ * excluded by the parameter offload_off, and stays in software otherwise.
++ * A flow between two local networks has no direction.
++ */
++#define PPE_FT_CLASS_UP		BIT(0)
++#define PPE_FT_CLASS_DOWN	BIT(1)
++#define PPE_FT_CLASS_IPV4	BIT(2)
++#define PPE_FT_CLASS_IPV6	BIT(3)
++#define PPE_FT_CLASS_WIRED	BIT(4)
++#define PPE_FT_CLASS_WIFI	BIT(5)
++#define PPE_FT_CLASS_ALL	GENMASK(5, 0)
++
++static unsigned int ppe_ft_off;
++static char ppe_ft_wan[64] = "wan";
++static DEFINE_SPINLOCK(ppe_ft_wan_lock);	/* protects ppe_ft_wan */
++static DEFINE_MUTEX(ppe_ft_active_lock);	/* protects ppe_ft_active */
++static struct ppe_flowtable *ppe_ft_active;
++
++static void ppe_ft_class_flush(struct ppe_flowtable *ft, unsigned int mask);
++
++static int ppe_ft_set_off(const char *val, const struct kernel_param *kp)
++{
++	unsigned int mask;
++	int ret;
++
++	ret = kstrtouint(val, 0, &mask);
++	if (ret)
++		return ret;
++	if (mask & ~PPE_FT_CLASS_ALL)
++		return -EINVAL;
++
++	mutex_lock(&ppe_ft_active_lock);
++	WRITE_ONCE(ppe_ft_off, mask);
++	if (ppe_ft_active)
++		ppe_ft_class_flush(ppe_ft_active, mask);
++	mutex_unlock(&ppe_ft_active_lock);
++	ppe_ds_policy_notify();
++
++	return 0;
++}
++
++static const struct kernel_param_ops ppe_ft_off_ops = {
++	.set = ppe_ft_set_off,
++	.get = param_get_uint,
++};
++module_param_cb(offload_off, &ppe_ft_off_ops, &ppe_ft_off, 0644);
++MODULE_PARM_DESC(offload_off,
++		 "Flows kept in software: 1 up, 2 down, 4 IPv4, 8 IPv6, 16 wired, 32 Wi-Fi");
++
++static int ppe_ft_set_wan(const char *val, const struct kernel_param *kp)
++{
++	char buf[sizeof(ppe_ft_wan)];
++
++	if (strscpy(buf, val, sizeof(buf)) < 0)
++		return -EINVAL;
++
++	mutex_lock(&ppe_ft_active_lock);
++	spin_lock(&ppe_ft_wan_lock);
++	strscpy(ppe_ft_wan, strim(buf), sizeof(ppe_ft_wan));
++	spin_unlock(&ppe_ft_wan_lock);
++	/* The directions of all flows can have changed. */
++	if (ppe_ft_active)
++		ppe_ft_class_flush(ppe_ft_active, PPE_FT_CLASS_ALL);
++	mutex_unlock(&ppe_ft_active_lock);
++
++	return 0;
++}
++
++static int ppe_ft_get_wan(char *buf, const struct kernel_param *kp)
++{
++	int len;
++
++	spin_lock(&ppe_ft_wan_lock);
++	len = sysfs_emit(buf, "%s\n", ppe_ft_wan);
++	spin_unlock(&ppe_ft_wan_lock);
++
++	return len;
++}
++
++static const struct kernel_param_ops ppe_ft_wan_ops = {
++	.set = ppe_ft_set_wan,
++	.get = ppe_ft_get_wan,
++};
++module_param_cb(wan_ports, &ppe_ft_wan_ops, NULL, 0644);
++MODULE_PARM_DESC(wan_ports, "Ports leading to the internet, separated by commas");
++
++static bool ppe_ft_is_wan(const struct net_device *dev)
++{
++	size_t len = strlen(dev->name);
++	const char *name;
++	bool match = false;
++
++	spin_lock(&ppe_ft_wan_lock);
++	for (name = ppe_ft_wan; *name; name += *name == ',') {
++		size_t n = strcspn(name, ",");
++
++		if (n == len && !memcmp(name, dev->name, n))
++			match = true;
++		name += n;
++	}
++	spin_unlock(&ppe_ft_wan_lock);
++
++	return match;
++}
++
+ static const struct rhashtable_params ppe_ft_params = {
+ 	.head_offset = offsetof(struct ppe_ft_flow, node),
+ 	.key_offset = offsetof(struct ppe_ft_flow, cookie),
+@@ -315,6 +426,7 @@ struct ppe_ft_data {
+ 	int pppoe_sid;
+ 	int ingress_vid;
+ 	int ingress_ifindex;
++	bool ingress_wan;
+ };
+ 
+ static int ppe_ft_mangle_eth(const struct flow_action_entry *act, void *eth)
+@@ -1820,6 +1932,31 @@ static void ppe_ft_flow_quarantine(struc
+ 	list_add_tail(&flow->zombie_node, &ft->zombies);
+ }
+ 
++static u8 ppe_ft_class(const struct ppe_ft_flow *flow,
++		       const struct ppe_ft_data *data,
++		       const struct net_device *odev,
++		       bool tunnel_flow, bool tunnel_encap)
++{
++	u8 class = flow->entry.is_ipv6 ? PPE_FT_CLASS_IPV6 : PPE_FT_CLASS_IPV4;
++
++	class |= flow->vp >= 0 || flow->ivp >= 0 ? PPE_FT_CLASS_WIFI :
++						   PPE_FT_CLASS_WIRED;
++
++	if (tunnel_encap || data->pppoe_sid >= 0 ||
++	    (edma_port_dev_check(odev) && ppe_ft_is_wan(odev)))
++		class |= PPE_FT_CLASS_UP;
++	else if (tunnel_flow || data->ingress_wan)
++		class |= PPE_FT_CLASS_DOWN;
++	else if (!flow->entry.is_ipv6 && (data->sip != flow->entry.sip.ip4 ||
++					  data->sport != flow->entry.sport))
++		class |= PPE_FT_CLASS_UP;
++	else if (!flow->entry.is_ipv6 && (data->dip != flow->entry.dip.ip4 ||
++					  data->dport != flow->entry.dport))
++		class |= PPE_FT_CLASS_DOWN;
++
++	return class;
++}
++
+ static int ppe_ft_flow_replace(struct ppe_flowtable *ft,
+ 			       struct ppe_ft_block *block,
+ 			       struct flow_cls_offload *f)
+@@ -2219,12 +2356,15 @@ static int ppe_ft_flow_replace(struct pp
+ 
+ 			iport = ipriv->ppe_port->port_id;
+ 			imtu = idev->mtu;
++			data.ingress_wan = ppe_ft_is_wan(idev);
+ 		} else if (ft->ppe_dev->variant->has_vports &&
+ 			   idev->type == ARPHRD_ETHER && idev->ieee80211_ptr) {
+ 			vp_ret = ppe_vp_get(ft->ppe_dev, idev,
+ 					    f->common.prio);
+ 			if (vp_ret >= 0)
+ 				flow->ivp = vp_ret;
++		} else if (idev->type == ARPHRD_PPP) {
++			data.ingress_wan = true;
+ 		}
+ 		dev_put(idev);
+ 
+@@ -2297,7 +2437,13 @@ static int ppe_ft_flow_replace(struct pp
+ 	 * destination of DNAT from the next hop, and the translated L4
+ 	 * port from the flow entry itself.
+ 	 */
++	flow->class = ppe_ft_class(flow, &data, odev, tunnel_flow, tunnel_encap);
+ 	mutex_lock(&ft->lock);
++	/* ppe_ft_class_flush() takes the lock after a change of this mask. */
++	if (READ_ONCE(ppe_ft_off) & flow->class) {
++		ret = -EOPNOTSUPP;
++		goto err_vp;
++	}
+ 	/* The station may have moved to another radio since its port was
+ 	 * looked up. ppe_flowtable_peer_flush() removes what is installed
+ 	 * by now, so do not add a stale flow after it.
+@@ -3329,6 +3475,102 @@ void ppe_flowtable_peer_flush(struct ppe
+ 	} while (n == ARRAY_SIZE(cookies));
+ }
+ 
++/* Return the flows with one of the classes in @mask to software. */
++static void ppe_ft_class_flush(struct ppe_flowtable *ft, unsigned int mask)
++{
++	unsigned long cookies[16];
++	struct rhashtable_iter iter;
++	struct ppe_ft_flow *flow;
++	int i, n;
++
++	if (!mask)
++		return;
++
++	/* Wait for a flow which was checked against the former mask. */
++	mutex_lock(&ft->lock);
++	mutex_unlock(&ft->lock);
++
++	do {
++		n = 0;
++		rhashtable_walk_enter(&ft->flows, &iter);
++		rhashtable_walk_start(&iter);
++		while (n < ARRAY_SIZE(cookies) &&
++		       (flow = rhashtable_walk_next(&iter))) {
++			if (IS_ERR(flow)) {
++				if (PTR_ERR(flow) == -EAGAIN)
++					continue;
++				break;
++			}
++			if (flow->class & mask)
++				cookies[n++] = flow->cookie;
++		}
++		rhashtable_walk_stop(&iter);
++		rhashtable_walk_exit(&iter);
++
++		/* Destroying a flow sleeps, so do it outside the walk. */
++		for (i = 0; i < n; i++) {
++			struct flow_cls_offload f = { .cookie = cookies[i] };
++
++			ppe_ft_flow_destroy(ft, &f);
++		}
++		cond_resched();
++	} while (n == ARRAY_SIZE(cookies));
++}
++
++/* Called with a spinlock held, and for a flowtable which stays in place. */
++unsigned int ppe_flowtable_ds_usable(struct ppe_device *ppe_dev)
++{
++	struct ppe_flowtable *ft = READ_ONCE(ppe_dev->flowtable);
++	unsigned int off = READ_ONCE(ppe_ft_off), usable = 0;
++	unsigned int ip = PPE_FT_CLASS_IPV4 | PPE_FT_CLASS_IPV6;
++
++	if (!ft || !READ_ONCE(ft->bound) || (off & ip) == ip ||
++	    off & PPE_FT_CLASS_WIFI)
++		return 0;
++	if (!(off & PPE_FT_CLASS_DOWN))
++		usable |= QCOM_PPE_DS_DOWN;
++	if (!(off & PPE_FT_CLASS_UP))
++		usable |= QCOM_PPE_DS_UP;
++
++	return usable;
++}
++
++static int ppe_ft_policy_show(struct seq_file *seq, void *data)
++{
++	static const char * const names[] = {
++		"up", "down", "ipv4", "ipv6", "wired", "wifi"
++	};
++	struct ppe_flowtable *ft = seq->private;
++	unsigned int count[ARRAY_SIZE(names)] = {};
++	struct rhashtable_iter iter;
++	struct ppe_ft_flow *flow;
++	int i;
++
++	rhashtable_walk_enter(&ft->flows, &iter);
++	rhashtable_walk_start(&iter);
++	while ((flow = rhashtable_walk_next(&iter))) {
++		if (IS_ERR(flow)) {
++			if (PTR_ERR(flow) == -EAGAIN)
++				continue;
++			break;
++		}
++		for (i = 0; i < ARRAY_SIZE(names); i++)
++			if (flow->class & BIT(i))
++				count[i]++;
++	}
++	rhashtable_walk_stop(&iter);
++	rhashtable_walk_exit(&iter);
++
++	seq_printf(seq, "bound:%d off:%u ds_usable:%u\n", READ_ONCE(ft->bound),
++		   READ_ONCE(ppe_ft_off), ppe_flowtable_ds_usable(ft->ppe_dev));
++	for (i = 0; i < ARRAY_SIZE(names); i++)
++		seq_printf(seq, "%s:%u%c", names[i], count[i],
++			   i == ARRAY_SIZE(names) - 1 ? '\n' : ' ');
++
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(ppe_ft_policy);
++
+ /**
+  * ppe_flowtable_debugfs_init - Expose the flowtable state in debugfs
+  * @ppe_dev: PPE device
+@@ -3344,6 +3586,9 @@ void ppe_flowtable_debugfs_init(struct p
+ 	if (!ft)
+ 		return;
+ 
++	ft->debugfs_policy = debugfs_create_file("offload_policy", 0400,
++						 ppe_dev->debugfs_root, ft,
++						 &ppe_ft_policy_fops);
+ 	ft->debugfs = debugfs_create_file("flows", 0400,
+ 					  ppe_dev->debugfs_root, ft,
+ 					  &ppe_ft_flows_fops);
+@@ -3449,6 +3694,17 @@ int ppe_flowtable_vp_bind(struct ppe_dev
+ 	return ppe_port_l3_if_set(ppe_dev, vp, ppe_ft_vp_l3_if(ft, vp));
+ }
+ 
++/* Tell Direct Switch whether flows are offloaded at all. */
++static void ppe_ft_bound_update(struct ppe_flowtable *ft)
++{
++	bool bound = !list_empty(&ft->block_cb_list);
++
++	if (READ_ONCE(ft->bound) == bound)
++		return;
++	WRITE_ONCE(ft->bound, bound);
++	ppe_ds_policy_notify();
++}
++
+ /**
+  * ppe_flowtable_setup_tc - Bind a flow block to a PPE port
+  * @dev: PPE port net device
+@@ -3497,6 +3753,7 @@ int ppe_flowtable_setup_tc(struct net_de
+ 		flow_block_cb_incref(block_cb);
+ 		flow_block_cb_add(block_cb, f);
+ 		list_add_tail(&block_cb->driver_list, &ft->block_cb_list);
++		ppe_ft_bound_update(ft);
+ 		return 0;
+ 	case FLOW_BLOCK_UNBIND:
+ 		block_cb = flow_block_cb_lookup(f->block, ppe_ft_block_cb, ft);
+@@ -3506,6 +3763,7 @@ int ppe_flowtable_setup_tc(struct net_de
+ 		if (!flow_block_cb_decref(block_cb)) {
+ 			flow_block_cb_remove(block_cb, f);
+ 			list_del(&block_cb->driver_list);
++			ppe_ft_bound_update(ft);
+ 		}
+ 		return 0;
+ 	default:
+@@ -3587,6 +3845,10 @@ int ppe_flowtable_setup(struct ppe_devic
+ 	}
+ 	rtnl_unlock();
+ 
++	mutex_lock(&ppe_ft_active_lock);
++	ppe_ft_active = ft;
++	mutex_unlock(&ppe_ft_active_lock);
++
+ 	return 0;
+ }
+ 
+@@ -3613,6 +3875,10 @@ void ppe_flowtable_destroy(struct ppe_de
+ 	if (!ft)
+ 		return;
+ 
++	mutex_lock(&ppe_ft_active_lock);
++	ppe_ft_active = NULL;
++	mutex_unlock(&ppe_ft_active_lock);
++
+ 	WARN_ON(!list_empty(&ft->block_cb_list));
+ 	ppp_unregister_channel_notifier(&ft->ppp_nb);
+ 	unregister_netdevice_notifier(&ft->netdev_nb);
+@@ -3628,6 +3894,7 @@ void ppe_flowtable_destroy(struct ppe_de
+ 	}
+ 	mutex_unlock(&ft->lock);
+ 
++	debugfs_remove(ft->debugfs_policy);
+ 	debugfs_remove(ft->debugfs_reasons);
+ 	debugfs_remove(ft->debugfs_pipeline);
+ 	debugfs_remove(ft->debugfs_rows);
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_flowtable.h
+@@ -14,6 +14,7 @@ void ppe_flowtable_destroy(struct ppe_de
+ int ppe_flowtable_setup_tc(struct net_device *dev, void *type_data);
+ void ppe_flowtable_debugfs_init(struct ppe_device *ppe_dev);
+ void ppe_flowtable_port_carrier(struct ppe_device *ppe_dev, int port, bool up);
++unsigned int ppe_flowtable_ds_usable(struct ppe_device *ppe_dev);
+ int ppe_flowtable_vp_bind(struct ppe_device *ppe_dev, int vp);
+ void ppe_flowtable_peer_flush(struct ppe_device *ppe_dev, const u8 *mac,
+ 			      int vp, bool moved);
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_vp.c
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_vp.c
+@@ -51,6 +51,7 @@
+ #include "ppe_flow.h"
+ #include "ppe_flowtable.h"
+ #include "ppe_regs.h"
++#include "ppe_ds.h"
+ #include "ppe_vp.h"
+ 
+ /* The PPE CPU port, whose queue the EDMA rings drain. */
+@@ -765,6 +766,11 @@ unlock:
+  * @ppe_dev: PPE device
+  * @vp: source virtual port of the punt
+  * @skb: complete punted frame, Ethernet header first
++ * @direct: the frame came from a Wi-Fi chip through Direct Switch
++ *
++ * A station using Direct Switch sends all of its frames to the PPE, which
++ * hands back those without a flow. That is no anomaly, unlike the miss of an
++ * injected frame described next.
+  *
+  * Tuple gating makes a miss anomalous: software installed the flow but the
+  * hardware did not match it. Disable further injection for the whole VP
+@@ -774,7 +780,8 @@ unlock:
+  *
+  * Return: true if the software receive path consumed the frame.
+  */
+-bool ppe_vp_rx_fallback(struct ppe_device *ppe_dev, int vp, struct sk_buff *skb)
++bool ppe_vp_rx_fallback(struct ppe_device *ppe_dev, int vp, struct sk_buff *skb,
++			bool direct)
+ {
+ 	struct ppe_vp *vpt = ppe_dev->vp;
+ 	struct net_device *dev;
+@@ -793,9 +800,12 @@ bool ppe_vp_rx_fallback(struct ppe_devic
+ 	/* Publish the circuit breaker before netif_receive_skb() can run the
+ 	 * ingress hook again, including after an RPS hand-off.
+ 	 */
+-	ppe_vp_miss_disable(ppe_dev, vp);
++	if (!direct)
++		ppe_vp_miss_disable(ppe_dev, vp);
+ 	skb->protocol = eth_type_trans(skb, dev);
+-	netif_receive_skb(skb);
++	if (!direct || skb->protocol != htons(ETH_P_PAE) ||
++	    !ppe_ds_pae_rx(dev, skb))
++		netif_receive_skb(skb);
+ 	rcu_read_unlock();
+ 
+ 	return true;
+--- a/drivers/net/ethernet/qualcomm/ppe/ppe_vp.h
++++ b/drivers/net/ethernet/qualcomm/ppe/ppe_vp.h
+@@ -65,7 +65,7 @@ void ppe_vp_put(struct ppe_device *ppe_d
+ int ppe_vp_queue_set(struct ppe_device *ppe_dev, int vp, int queue, int profile);
+ struct net_device *ppe_vp_dev(struct ppe_device *ppe_dev, int vp);
+ bool ppe_vp_rx_fallback(struct ppe_device *ppe_dev, int vp,
+-			struct sk_buff *skb);
++			struct sk_buff *skb, bool direct);
+ void ppe_vp_miss_disable(struct ppe_device *ppe_dev, int vp);
+ int ppe_vp_flow_add(struct ppe_device *ppe_dev, int vp,
+ 		    struct ppe_vp_flow *flow);
+--- a/include/linux/soc/qcom/ppe-ds.h
++++ b/include/linux/soc/qcom/ppe-ds.h
+@@ -2,12 +2,14 @@
+ #ifndef _LINUX_SOC_QCOM_PPE_DS_H
+ #define _LINUX_SOC_QCOM_PPE_DS_H
+ 
++#include <linux/bits.h>
+ #include <linux/device.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/types.h>
+ 
+ struct qcom_ppe_ds;
+ struct net_device;
++struct sk_buff;
+ 
+ /* Buffer addresses must be mapped bidirectionally in the shared DMA domain.
+  * The WLAN owns buffers and cookies until both DMA engines have stopped.
+@@ -30,8 +32,24 @@ struct qcom_ppe_ds_ops {
+ 			       unsigned int count, unsigned int size);
+ 	void (*release)(void *priv, const u64 *cookies, unsigned int count);
+ 	void (*fault)(void *priv);
++	/* Optional. What qcom_ppe_ds_usable() returns can have changed. */
++	void (*policy_changed)(void *priv);
+ };
+ 
++/* Directions Direct Switch may carry now. None while no flowtable with the
++ * hardware offload flag is bound, or while that traffic is excluded from
++ * the offload. May be called in atomic context, but not from a callback.
++ */
++#define QCOM_PPE_DS_DOWN	BIT(0)
++#define QCOM_PPE_DS_UP		BIT(1)
++unsigned int qcom_ppe_ds_usable(void);
++
++/* EAPOL frames which the PPE hands back to the CPU never pass mac80211. The
++ * handler returns true if it has consumed the frame. Clearing it waits for
++ * running calls.
++ */
++void qcom_ppe_ds_set_pae_rx(bool (*rx)(struct net_device *dev, struct sk_buff *skb));
++
+ struct qcom_ppe_ds_config {
+ 	struct device *wlan_dev;
+ 	const struct qcom_ppe_ds_ops *ops;

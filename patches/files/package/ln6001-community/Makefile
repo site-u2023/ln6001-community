@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=ln6001-community
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=38
+PKG_RELEASE:=39
 PKG_LICENSE:=GPL-2.0-only
 PKG_FILE_DEPENDS:=$(CURDIR)/files $(CURDIR)/src
 
@@ -20,6 +20,10 @@ define Package/ln6001-community/config
 	config LN6001_SURICATA_APKS
 		bool "Include the pinned Suricata APKs"
 		default n
+endef
+
+define Package/ln6001-community/conffiles
+/etc/config/ln6001-offload
 endef
 
 define Build/Compile

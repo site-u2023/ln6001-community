@@ -1,0 +1,11 @@
+# Exceptions from the hardware flow offload, see ln6001-offload help.
+config offload 'main'
+	option up '1'
+	option down '1'
+	option ipv4 '1'
+	option ipv6 '1'
+	option wired '1'
+	option wifi '1'
+	option ds_up '1'
+	option ds_down '1'
+	option ds_mlo '1'

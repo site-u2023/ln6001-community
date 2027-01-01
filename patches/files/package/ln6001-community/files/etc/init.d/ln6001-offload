@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# After the drivers are loaded, before the network and the firewall start.
+USE_PROCD=1
+START=12
+
+start_service() {
+	/usr/sbin/ln6001-offload apply
+}
+
+reload_service() {
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger ln6001-offload wireless network firewall
+}

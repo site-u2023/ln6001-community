@@ -87,6 +87,8 @@ copy 20551-general-ppe-set-the-network-header-of-virtual-port-frames.patch targe
 copy 20556-general-ppe-support-direct-switch-on-IPQ9574.patch target/linux/qualcommbe/patches-6.18/0556-net-ethernet-qualcomm-ppe-support-direct-switch-on-IPQ9574.patch
 copy 20558-general-ppe-remove-VLAN-tags-at-virtual-port-egress.patch target/linux/qualcommbe/patches-6.18/0558-net-ethernet-qualcomm-ppe-remove-VLAN-tags-at-virtual-port-egress.patch
 copy 20559-general-ppe-allow-a-virtual-port-per-radio.patch target/linux/qualcommbe/patches-6.18/0559-net-ethernet-qualcomm-ppe-allow-a-virtual-port-per-radio.patch
+# Fork only, by siteU
+copy 20609-general-ppe-exclude-kinds-of-flows.patch target/linux/qualcommbe/patches-6.18/0609-net-ethernet-qualcomm-ppe-exclude-kinds-of-flows.patch
 # Upstream 611, general #27943 mac80211: preserve DFS state on regulatory domain reapplication
 copy 20611-general-cfg80211-dfs-PR27943.patch package/kernel/mac80211/patches/subsys/611-wifi-cfg80211-preserve-dfs-and-radar-state.patch
 # Upstream general #24178 [RFC] qualcommbe: add PPE offload support, by Kenneth Kasilag
@@ -109,6 +111,9 @@ copy 20906-09-general-ath12k-authorize-authenticated-WDS-peers.patch package/ker
 copy 20911-general-ath12k-select-the-band-using-Direct-Switch.patch package/kernel/mac80211/patches/ath12k/911-wifi-ath12k-select-the-band-using-Direct-Switch.patch
 copy 20912-general-ath12k-allow-Direct-Switch-on-several-bands.patch package/kernel/mac80211/patches/ath12k/912-wifi-ath12k-allow-Direct-Switch-on-several-bands.patch
 copy 20913-general-ath12k-use-Direct-Switch-on-multi-link-APs.patch package/kernel/mac80211/patches/ath12k/913-wifi-ath12k-use-Direct-Switch-on-multi-link-APs.patch
+# Fork only, by siteU
+copy 20916-general-ath12k-follow-the-PPE-offload-setting.patch package/kernel/mac80211/patches/ath12k/916-wifi-ath12k-follow-the-PPE-offload-setting.patch
+copy 20917-general-ath12k-enlarge-the-Direct-Switch-receive-ring.patch package/kernel/mac80211/patches/ath12k/917-wifi-ath12k-enlarge-the-Direct-Switch-receive-ring.patch
 copy 20957-wifi-ath11k-ln6001-use-regional-regdb.patch package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-ln6001-use-regional-regdb.patch
 # 3xxxx Packages and feeds
 copy 30010-feeds.patch community/feeds.patch

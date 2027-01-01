@@ -1,0 +1,606 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 23:00:00 +0900
+Subject: [PATCH] wifi: ath12k: follow the PPE offload setting with Direct
+ Switch, allow uploads
+
+Use Direct Switch on 5 and 6 GHz while the PPE offloads flows, and stop it
+when that ends. Add the parameters ppe_ds_down and ppe_ds_up. A change is
+applied to connected stations.
+
+Firmware routes received frames to the PPE only in the Ethernet format,
+which this board does not use because of four-address stations. Turn it on
+for an AP while uploads use Direct Switch, and off again when a four-address
+station appears on it.
+
+Include multi-link stations whose links are all on one device, like 5 and
+6 GHz on a split-PHY QCN9274. ppe_ds_mlo turns that off. The PPE gets their
+MLD address. Drop a frame which completes after its station has left,
+instead of stopping Direct Switch for all stations. Both follow the approach
+of ViKing in "wifi: ath12k: steer shared AP downlink by station and MLD" and
+"wifi: ath12k: route authorized MLD uplink through Direct Switch" in
+VIKINGYFY/immortalwrt.
+
+That the receive format is the missing part was found by Łukasz Szczur, see
+"wifi: ath12k: add a parameter for the Ethernet receive offload" in
+LS3434/openwrt-sbe1v1k.
+
+Assisted-by: Claude
+Signed-off-by: siteU <site-u2023@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -359,6 +359,11 @@ struct ath12k_link_vif {
+ 
+ 	bool set_wds_vdev_param;
+ 	bool nawds_enabled;
++	/* Direct Switch takes received frames in the Ethernet format only. A
++	 * four-address station on the same vdev needs the native one.
++	 */
++	bool rx_ethernet;
++	bool four_addr;
+ };
+ 
+ struct ath12k_vif {
+--- a/drivers/net/wireless/ath/ath12k/dp.h
++++ b/drivers/net/wireless/ath/ath12k/dp.h
+@@ -396,6 +396,7 @@ struct ath12k_dp_arch_ops {
+ 	int (*ds_sta_state)(struct ath12k *ar, struct ath12k_link_vif *arvif,
+ 			    struct ath12k_link_sta *arsta, bool enable);
+ 	void (*ds_vif_remove)(struct ath12k_link_vif *arvif, bool before, bool deleted);
++	bool (*ds_rx_ethernet)(struct ath12k_link_vif *arvif);
+ 	int (*service_srng)(struct ath12k_dp *dp,
+ 			    struct ath12k_ext_irq_grp *irq_grp,
+ 			    int budget);
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -6659,6 +6659,14 @@ static int ath12k_mac_sta_set_4addr(stru
+ 			}
+ 		}
+ 
++		arvif->four_addr = true;
++		if (arvif->rx_ethernet &&
++		    !(ahvif->vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED)) {
++			ret = ath12k_mac_set_rx_ethernet(arvif, false);
++			if (ret)
++				return ret;
++		}
++
+ 		if (arvif->set_wds_vdev_param)
+ 			goto skip_nawds;
+ 
+@@ -10224,6 +10232,30 @@ static int ath12k_mac_setup_vdev_create_
+ 	return 0;
+ }
+ 
++int ath12k_mac_set_rx_ethernet(struct ath12k_link_vif *arvif, bool ethernet)
++{
++	struct ath12k *ar = arvif->ar;
++	int ret;
++
++	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
++
++	if (arvif->rx_ethernet == ethernet)
++		return 0;
++	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++					    WMI_VDEV_PARAM_RX_DECAP_TYPE,
++					    ethernet ? ATH12K_HW_TXRX_ETHERNET :
++						       ATH12K_HW_TXRX_NATIVE_WIFI);
++	if (ret) {
++		ath12k_warn(ar->ab, "failed to change the rx format of vdev %d: %d\n",
++			    arvif->vdev_id, ret);
++		return ret;
++	}
++	arvif->rx_ethernet = ethernet;
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ath12k_mac_set_rx_ethernet);
++
+ static void ath12k_mac_update_vif_offload(struct ath12k_link_vif *arvif)
+ {
+ 	struct ath12k_vif *ahvif = arvif->ahvif;
+@@ -10264,8 +10296,17 @@ static void ath12k_mac_update_vif_offloa
+ 	else
+ 		param_value = ATH12K_HW_TXRX_NATIVE_WIFI;
+ 
++	/* mac80211 is not told: the format of each frame is in its descriptor,
++	 * and frames which Direct Switch does not take are handled as usual.
++	 */
++	if (param_value == ATH12K_HW_TXRX_NATIVE_WIFI &&
++	    ath12k_ab_to_dp(ab)->ops->ds_rx_ethernet &&
++	    ath12k_ab_to_dp(ab)->ops->ds_rx_ethernet(arvif))
++		param_value = ATH12K_HW_TXRX_ETHERNET;
++
+ 	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+ 					    param_id, param_value);
++	arvif->rx_ethernet = !ret && param_value == ATH12K_HW_TXRX_ETHERNET;
+ 	if (ret) {
+ 		ath12k_warn(ab, "failed to set vdev %d rx decap mode: %d\n",
+ 			    arvif->vdev_id, ret);
+--- a/drivers/net/wireless/ath/ath12k/mac.h
++++ b/drivers/net/wireless/ath/ath12k/mac.h
+@@ -347,4 +347,6 @@ u8 ath12k_mac_get_tx_link(struct ieee802
+ void ath12k_mlo_mcast_update_tx_link_address(struct ieee80211_vif *vif,
+ 					     u8 link_id, struct sk_buff *skb,
+ 					     u32 info_flags);
++int ath12k_mac_set_rx_ethernet(struct ath12k_link_vif *arvif, bool ethernet);
++
+ #endif
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp.c
+@@ -154,6 +154,7 @@ static struct ath12k_dp_arch_ops ath12k_
+ 	.ds_stop = ath12k_wifi7_ds_stop,
+ 	.ds_sta_state = ath12k_wifi7_ds_sta_state,
+ 	.ds_vif_remove = ath12k_wifi7_ds_vif_remove,
++	.ds_rx_ethernet = ath12k_wifi7_ds_rx_ethernet,
+ 	.service_srng = ath12k_wifi7_dp_service_srng,
+ 	.tx_get_vdev_bank_config = ath12k_wifi7_dp_tx_get_vdev_bank_config,
+ 	.reo_cmd_send = ath12k_wifi7_dp_reo_cmd_send,
+--- a/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.c
+@@ -19,6 +19,7 @@
+ #include "../dp_rx.h"
+ #include "../dp_tx.h"
+ #include "../hif.h"
++#include "../mac.h"
+ #include "hal.h"
+ #include "hal_desc.h"
+ #include "hal_tx.h"
+@@ -30,8 +31,9 @@
+ #define ATH12K_DS_VP_COUNT 8
+ #define ATH12K_DS_VP_TABLE 0x00a44194
+ 
+-/* Experimental: the bands whose radios may use Direct Switch. It is read
+- * when a station is authorized, so a reboot always starts with it disabled.
++/* The bands whose radios may use Direct Switch, and the directions. They take
++ * effect while the PPE offloads flows, see qcom_ppe_ds_usable(). A change is
++ * applied to the connected stations as well.
+  */
+ static const struct {
+ 	const char *name;
+@@ -42,7 +44,16 @@ static const struct {
+ 	{ "6", NL80211_BAND_6GHZ },
+ };
+ 
+-static unsigned int ppe_ds_band;
++static unsigned int ppe_ds_band = BIT(NL80211_BAND_5GHZ) | BIT(NL80211_BAND_6GHZ);
++static bool ppe_ds_down = true;
++static bool ppe_ds_up = true;
++static bool ppe_ds_mlo = true;
++
++static LIST_HEAD(ath12k_ds_list);
++static DEFINE_MUTEX(ath12k_ds_list_lock);
++
++static void ath12k_ds_policy_kick(void);
++static void ath12k_ds_policy_changed(void *priv);
+ 
+ /* Accepts 0, all, or a comma separated list of 2, 5 and 6. */
+ static int ath12k_ds_set_band(const char *val, const struct kernel_param *kp)
+@@ -71,6 +82,7 @@ static int ath12k_ds_set_band(const char
+ 	}
+ out:
+ 	WRITE_ONCE(*(unsigned int *)kp->arg, bands);
++	ath12k_ds_policy_kick();
+ 	return 0;
+ }
+ 
+@@ -96,6 +108,42 @@ module_param_cb(ppe_ds_band, &ath12k_ds_
+ MODULE_PARM_DESC(ppe_ds_band,
+ 		 "Bands using PPE Direct Switch: 0 (off), all, or a list of 2, 5 and 6");
+ 
++static int ath12k_ds_set_direction(const char *val, const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	if (!ret)
++		ath12k_ds_policy_kick();
++	return ret;
++}
++
++static const struct kernel_param_ops ath12k_ds_direction_ops = {
++	.flags = KERNEL_PARAM_OPS_FL_NOARG,
++	.set = ath12k_ds_set_direction,
++	.get = param_get_bool,
++};
++module_param_cb(ppe_ds_down, &ath12k_ds_direction_ops, &ppe_ds_down, 0644);
++MODULE_PARM_DESC(ppe_ds_down, "Use Direct Switch for downloads (default Y)");
++module_param_cb(ppe_ds_up, &ath12k_ds_direction_ops, &ppe_ds_up, 0644);
++MODULE_PARM_DESC(ppe_ds_up,
++		 "Use Direct Switch for uploads, not together with four-address stations (default Y)");
++
++module_param_cb(ppe_ds_mlo, &ath12k_ds_direction_ops, &ppe_ds_mlo, 0644);
++MODULE_PARM_DESC(ppe_ds_mlo,
++		 "Use Direct Switch for multi-link stations with all links on one device (default Y)");
++
++/* The directions which are wanted and possible now. */
++static unsigned int ath12k_ds_directions(void)
++{
++	unsigned int usable = qcom_ppe_ds_usable();
++
++	if (!READ_ONCE(ppe_ds_down))
++		usable &= ~QCOM_PPE_DS_DOWN;
++	if (!READ_ONCE(ppe_ds_up))
++		usable &= ~QCOM_PPE_DS_UP;
++	return usable;
++}
++
+ struct ath12k_ds_buffer {
+ 	struct list_head list;
+ 	struct ath12k_tx_desc_info *desc;
+@@ -122,9 +170,12 @@ struct ath12k_ds_peer {
+ 	 * default port of the net device.
+ 	 */
+ 	int own_port;
++	bool mlo;
+ };
+ 
+ struct ath12k_ds {
++	struct list_head node;
++	struct delayed_work policy_work;
+ 	struct ath12k_dp *dp;
+ 	struct qcom_ppe_ds *handle;
+ 	struct dp_srng tcl, reo, complete;
+@@ -405,19 +456,22 @@ static const struct qcom_ppe_ds_ops ath1
+ 	.refill = ath12k_ds_refill,
+ 	.release = ath12k_ds_release,
+ 	.fault = ath12k_ds_transport_fault,
++	.policy_changed = ath12k_ds_policy_changed,
+ };
+ 
+ static int ath12k_ds_stats_show(struct seq_file *seq, void *unused)
+ {
+ 	struct ath12k_ds *ds = seq->private;
+ 	struct ath12k_ds_peer *peer;
+-	int i, peers = 0;
++	int i, peers = 0, mlo = 0;
+ 
+ 	mutex_lock(&ds->control_lock);
+-	list_for_each_entry(peer, &ds->peers, list)
++	list_for_each_entry(peer, &ds->peers, list) {
+ 		peers++;
+-	seq_printf(seq, "started:%u stopped:%u faulted:%u peers:%d\n",
+-		   ds->started, READ_ONCE(ds->stopped), READ_ONCE(ds->faulted), peers);
++		mlo += peer->mlo;
++	}
++	seq_printf(seq, "started:%u stopped:%u faulted:%u peers:%d mlo_links:%d\n",
++		   ds->started, READ_ONCE(ds->stopped), READ_ONCE(ds->faulted), peers, mlo);
+ 	seq_printf(seq, "tx_complete:%lld rx_recycled:%lld bad_cookie:%lld tx_exception:%lld\n",
+ 		   atomic64_read(&ds->tx_completed), atomic64_read(&ds->rx_recycled),
+ 		   atomic64_read(&ds->bad_cookie), atomic64_read(&ds->tx_exception));
+@@ -580,8 +634,13 @@ static void ath12k_ds_reinject(struct at
+ 	if (dev && !ambiguous)
+ 		dev_hold(dev);
+ 	spin_unlock_irqrestore(&ds->peer_lock, flags);
+-	if (!dev || ambiguous)
+-		goto sync_fault;
++	/* A frame can complete after its station has left. Drop it, this is no
++	 * reason to stop Direct Switch for the other stations.
++	 */
++	if (!dev || ambiguous) {
++		atomic64_inc(&ds->tx_dropped);
++		goto sync;
++	}
+ 	skb = dev_alloc_skb(len);
+ 	if (skb) {
+ 		skb_put_data(skb, data, len);
+@@ -593,13 +652,11 @@ static void ath12k_ds_reinject(struct at
+ 	} else {
+ 		dev_put(dev);
+ 	}
++sync:
+ 	dma_sync_single_for_device(ds->dp->dev, buffer->paddr,
+ 				   ATH12K_DS_BUFFER_SIZE, DMA_BIDIRECTIONAL);
+ 	return;
+ 
+-sync_fault:
+-	dma_sync_single_for_device(ds->dp->dev, buffer->paddr,
+-				   ATH12K_DS_BUFFER_SIZE, DMA_BIDIRECTIONAL);
+ fault:
+ 	WRITE_ONCE(ds->faulted, true);
+ }
+@@ -812,7 +869,8 @@ static int ath12k_ds_bind_vif(struct ath
+ 	ath12k_hif_write32(ds->dp->ab, ATH12K_DS_VP_TABLE + i * 4, config);
+ 	/* Finish the WLAN table write before PPE can publish a descriptor. */
+ 	ath12k_hif_read32(ds->dp->ab, ATH12K_DS_VP_TABLE + i * 4);
+-	ret = qcom_ppe_ds_vp_route(ds->handle, port, true);
++	ret = qcom_ppe_ds_vp_route(ds->handle, port,
++				   ath12k_ds_directions() & QCOM_PPE_DS_DOWN);
+ 	if (ret) {
+ 		ath12k_hif_write32(ds->dp->ab, ATH12K_DS_VP_TABLE + i * 4, 0);
+ 		qcom_ppe_ds_vp_free(ds->handle, port);
+@@ -848,6 +906,45 @@ static bool ath12k_ds_band_enabled(struc
+ 	return READ_ONCE(ppe_ds_band) & BIT(chan->band);
+ }
+ 
++/* Firmware routes only frames in the Ethernet format to the PPE. Without it
++ * the frames of the stations go to the CPU as before. The stations which stay
++ * on the CPU path are fine with either format.
++ */
++bool ath12k_wifi7_ds_rx_ethernet(struct ath12k_link_vif *arvif)
++{
++	struct ieee80211_vif *vif = arvif->ahvif->vif;
++
++	return ath12k_ab_to_dp(arvif->ar->ab)->ds &&
++	       vif->type == NL80211_IFTYPE_AP &&
++	       (!ieee80211_vif_is_mld(vif) || READ_ONCE(ppe_ds_mlo)) &&
++	       !arvif->four_addr && ath12k_ds_band_enabled(arvif) &&
++	       (ath12k_ds_directions() & QCOM_PPE_DS_UP);
++}
++
++/* Frames of a multi-link station can arrive on any of its devices, and only
++ * the REO of this one delivers to the PPE here. With all links on one device,
++ * like the 5 and 6 GHz radios of a split-PHY QCN9274, its REO gets all frames.
++ */
++static bool ath12k_ds_mlo_usable(struct ath12k_ds *ds, struct ath12k_sta *ahsta,
++				 struct wiphy *wiphy)
++{
++	unsigned long links = ahsta->links_map;
++	struct ath12k_link_sta *arsta;
++	u8 link;
++
++	if (!READ_ONCE(ppe_ds_mlo) || !links)
++		return false;
++	for_each_set_bit(link, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		arsta = wiphy_dereference(wiphy, ahsta->link[link]);
++		if (!arsta || !arsta->arvif || !arsta->arvif->ar ||
++		    ath12k_ab_to_dp(arsta->arvif->ar->ab)->ds != ds ||
++		    !ath12k_ds_band_enabled(arsta->arvif))
++			return false;
++	}
++
++	return true;
++}
++
+ int ath12k_wifi7_ds_sta_state(struct ath12k *ar, struct ath12k_link_vif *arvif,
+ 			     struct ath12k_link_sta *arsta, bool enable)
+ {
+@@ -884,19 +981,24 @@ int ath12k_wifi7_ds_sta_state(struct ath
+ 	ds = ath12k_ab_to_dp(primary->ar->ab)->ds;
+ 	if (!ds)
+ 		return 0;
+-	/* Frames of a multi-link station can arrive on any device of the
+-	 * group, whose REO is not set up for that. Keep it on the CPU path.
+-	 */
+-	if (!ath12k_ds_band_enabled(primary) || sta->mlo)
++	if (!ath12k_ds_band_enabled(primary) || !ath12k_ds_directions())
+ 		enable = false;
++	if (enable && sta->mlo &&
++	    !ath12k_ds_mlo_usable(ds, ahsta, ath12k_ar_to_hw(ar)->wiphy))
++		enable = false;
++	if (enable)
++		ath12k_mac_set_rx_ethernet(arvif, ath12k_wifi7_ds_rx_ethernet(arvif));
+ 	mutex_lock(&ds->control_lock);
+ 	list_for_each_entry_safe(peer, tmp, &ds->peers, list) {
+ 		if (peer->ar != ar || peer->vdev != arvif->vdev_id ||
+ 		    !ether_addr_equal(peer->addr, arsta->addr))
+ 			continue;
+ 		if (!enable) {
++			/* The PPE knows a multi-link station by its MLD address.
++			 * Take it back with the first link which goes.
++			 */
+ 			if (peer->own_port >= 0)
+-				qcom_ppe_ds_peer_del(ds->handle, peer->addr,
++				qcom_ppe_ds_peer_del(ds->handle, peer->mld_addr,
+ 						     peer->own_port);
+ 			ret = ath12k_wmi_config_peer_ds(ar, peer->addr, peer->vdev, 0, false);
+ 			if (ret)
+@@ -932,6 +1034,7 @@ int ath12k_wifi7_ds_sta_state(struct ath
+ 	peer->vif = arvif->ahvif;
+ 	ether_addr_copy(peer->addr, arsta->addr);
+ 	ether_addr_copy(peer->mld_addr, sta->addr);
++	peer->mlo = sta->mlo;
+ 	peer->own_port = ieee80211_vif_is_mld(arvif->ahvif->vif) ? port : -1;
+ 	peer->dev = ieee80211_vif_to_wdev(arvif->ahvif->vif)->netdev;
+ 	dev_hold(peer->dev);
+@@ -939,7 +1042,7 @@ int ath12k_wifi7_ds_sta_state(struct ath
+ 	list_add_tail(&peer->list, &ds->peers);
+ 	spin_unlock_bh(&ds->peer_lock);
+ 	if (peer->own_port >= 0 &&
+-	    qcom_ppe_ds_peer_add(ds->handle, peer->dev, peer->addr, port))
++	    qcom_ppe_ds_peer_add(ds->handle, peer->dev, peer->mld_addr, port))
+ 		ath12k_warn(ds->dp->ab, "Direct Switch transmit unavailable for a station on %s\n",
+ 			    netdev_name(peer->dev));
+ 	ath12k_info(ds->dp->ab, "Direct Switch active for a station on %s\n",
+@@ -949,6 +1052,124 @@ unlock:
+ 	return ret;
+ }
+ 
++static void ath12k_ds_policy_sta(void *data, struct ieee80211_sta *sta)
++{
++	struct ath12k_sta *ahsta = ath12k_sta_to_ahsta(sta);
++	unsigned long links = ahsta->links_map;
++	struct ath12k_link_sta *arsta;
++	struct ath12k_ds *ds = data;
++	struct wiphy *wiphy;
++	u8 link;
++
++	if (ahsta->state != IEEE80211_STA_AUTHORIZED)
++		return;
++	wiphy = ath12k_ar_to_hw(ds->dp->ab->pdevs[0].ar)->wiphy;
++	for_each_set_bit(link, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
++		arsta = rcu_dereference_protected(ahsta->link[link],
++						  lockdep_is_held(&wiphy->mtx));
++		if (!arsta || !arsta->arvif || !arsta->arvif->ar ||
++		    ath12k_ab_to_dp(arsta->arvif->ar->ab)->ds != ds)
++			continue;
++		ath12k_wifi7_ds_sta_state(arsta->arvif->ar, arsta->arvif, arsta, true);
++	}
++}
++
++/* Bring ports, receive format and connected stations in line with what is
++ * wanted now. ath12k_wifi7_ds_stop() waits for this work and can be called
++ * with the wiphy locked, so do not wait for that lock here.
++ */
++static void ath12k_ds_policy_work(struct work_struct *work)
++{
++	struct ath12k_ds *ds = container_of(to_delayed_work(work),
++					    struct ath12k_ds, policy_work);
++	struct ath12k_base *ab = ds->dp->ab;
++	struct ieee80211_hw *hw, *last = NULL;
++	struct ath12k_link_vif *arvif;
++	struct ath12k *ar;
++	bool down;
++	int i, n;
++
++	for (i = 0; i < ab->num_radios; i++) {
++		if (READ_ONCE(ds->stopped) || READ_ONCE(ds->faulted) ||
++		    !test_bit(ATH12K_GROUP_FLAG_REGISTERED, &ab->ag->flags) ||
++		    test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags))
++			return;
++		ar = ab->pdevs[i].ar;
++		if (!ar)
++			continue;
++		hw = ath12k_ar_to_hw(ar);
++		if (!mutex_trylock(&hw->wiphy->mtx)) {
++			schedule_delayed_work(&ds->policy_work, HZ / 10);
++			return;
++		}
++		if (hw != last) {
++			down = ath12k_ds_directions() & QCOM_PPE_DS_DOWN;
++			mutex_lock(&ds->control_lock);
++			for (n = 0; n < ATH12K_DS_VP_COUNT; n++)
++				if (!ds->stopped && !ds->faulted &&
++				    ds->vps[n].dev && ds->vps[n].vif && !ds->vps[n].closing &&
++				    qcom_ppe_ds_vp_route(ds->handle, ds->vps[n].port, down))
++					ath12k_warn(ab, "failed to change the Direct Switch route of port %d\n",
++						    ds->vps[n].port);
++			mutex_unlock(&ds->control_lock);
++			ieee80211_iterate_stations_mtx(hw, ath12k_ds_policy_sta, ds);
++			last = hw;
++		}
++		list_for_each_entry(arvif, &ar->arvifs, list)
++			if (arvif->is_created &&
++			    arvif->ahvif->vif->type == NL80211_IFTYPE_AP &&
++			    !(arvif->ahvif->vif->offload_flags & IEEE80211_OFFLOAD_DECAP_ENABLED))
++				ath12k_mac_set_rx_ethernet(arvif,
++							   ath12k_wifi7_ds_rx_ethernet(arvif));
++		mutex_unlock(&hw->wiphy->mtx);
++	}
++}
++
++/* A firewall reload unbinds the flowtable and binds the new one right away.
++ * Wait a moment, so that the stations do not notice.
++ */
++static void ath12k_ds_policy_changed(void *priv)
++{
++	struct ath12k_ds *ds = priv;
++
++	mod_delayed_work(system_wq, &ds->policy_work, HZ);
++}
++
++static void ath12k_ds_policy_kick(void)
++{
++	struct ath12k_ds *ds;
++
++	mutex_lock(&ath12k_ds_list_lock);
++	list_for_each_entry(ds, &ath12k_ds_list, node)
++		mod_delayed_work(system_wq, &ds->policy_work, 0);
++	mutex_unlock(&ath12k_ds_list_lock);
++}
++
++/* The key exchange with a connected station. hostapd gets it from mac80211
++ * through this call, and does not listen on the net device.
++ */
++static bool ath12k_ds_pae_rx(struct net_device *dev, struct sk_buff *skb)
++{
++	if (!dev->ieee80211_ptr ||
++	    !ether_addr_equal(eth_hdr(skb)->h_dest, dev->dev_addr))
++		return false;
++	cfg80211_rx_control_port(dev, skb, false, -1);
++	dev_kfree_skb_any(skb);
++
++	return true;
++}
++
++static void ath12k_ds_list_del(struct ath12k_ds *ds)
++{
++	mutex_lock(&ath12k_ds_list_lock);
++	if (!list_empty(&ds->node)) {
++		list_del_init(&ds->node);
++		if (list_empty(&ath12k_ds_list))
++			qcom_ppe_ds_set_pae_rx(NULL);
++	}
++	mutex_unlock(&ath12k_ds_list_lock);
++}
++
+ void ath12k_wifi7_ds_vif_remove(struct ath12k_link_vif *arvif,
+ 			       bool before, bool deleted)
+ {
+@@ -973,7 +1194,7 @@ void ath12k_wifi7_ds_vif_remove(struct a
+ 				if (peer->vif != arvif->ahvif)
+ 					continue;
+ 				if (peer->own_port >= 0)
+-					qcom_ppe_ds_peer_del(ds->handle, peer->addr,
++					qcom_ppe_ds_peer_del(ds->handle, peer->mld_addr,
+ 							     peer->own_port);
+ 				if (!test_bit(ATH12K_FLAG_CRASH_FLUSH,
+ 					      &peer->ar->ab->dev_flags) &&
+@@ -1041,6 +1262,7 @@ int ath12k_wifi7_ds_stop(struct ath12k_d
+ 		return 0;
+ 	if (current_work() != &ds->fault_work)
+ 		cancel_work_sync(&ds->fault_work);
++	cancel_delayed_work_sync(&ds->policy_work);
+ 	mutex_lock(&ds->control_lock);
+ 	if (ds->stopped)
+ 		goto unlock;
+@@ -1088,6 +1310,7 @@ int ath12k_wifi7_ds_cleanup(struct ath12
+ 
+ 	if (!ds)
+ 		return 0;
++	ath12k_ds_list_del(ds);
+ 	cancel_work_sync(&ds->fault_work);
+ 	debugfs_remove(ds->debugfs);
+ 	ds->debugfs = NULL;
+@@ -1098,6 +1321,8 @@ int ath12k_wifi7_ds_cleanup(struct ath12
+ 		ds->handle = NULL;
+ 	}
+ 	WRITE_ONCE(ds->stopped, true);
++	/* Unregistered and off the list, nothing can queue it any more. */
++	cancel_delayed_work_sync(&ds->policy_work);
+ 	list_for_each_entry_safe(peer, tmp, &ds->peers, list) {
+ 		list_del(&peer->list);
+ 		dev_put(peer->dev);
+@@ -1148,6 +1373,8 @@ int ath12k_wifi7_ds_setup(struct ath12k_
+ 	spin_lock_init(&ds->peer_lock);
+ 	INIT_LIST_HEAD(&ds->peers);
+ 	INIT_WORK(&ds->fault_work, ath12k_ds_fault_work);
++	INIT_DELAYED_WORK(&ds->policy_work, ath12k_ds_policy_work);
++	INIT_LIST_HEAD(&ds->node);
+ 	spin_lock_init(&ds->tx_lock);
+ 	spin_lock_init(&ds->rx_lock);
+ 	INIT_LIST_HEAD(&ds->free_buffers);
+@@ -1191,7 +1418,11 @@ int ath12k_wifi7_ds_setup(struct ath12k_
+ 		ds->debugfs = debugfs_create_file("direct_switch", 0600,
+ 						 dp->ab->debugfs_soc, ds,
+ 						 &ath12k_ds_stats_fops);
+-	ath12k_info(dp->ab, "native PPE Direct Switch rings registered (off, see ppe_ds_band)\n");
++	mutex_lock(&ath12k_ds_list_lock);
++	list_add_tail(&ds->node, &ath12k_ds_list);
++	qcom_ppe_ds_set_pae_rx(ath12k_ds_pae_rx);
++	mutex_unlock(&ath12k_ds_list_lock);
++	ath12k_info(dp->ab, "native PPE Direct Switch rings registered\n");
+ 	return 0;
+ 
+ fail:
+--- a/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.h
++++ b/drivers/net/wireless/ath/ath12k/wifi7/ppe_ds.h
+@@ -18,6 +18,7 @@ void ath12k_wifi7_ds_vif_remove(struct a
+ 			       bool before, bool deleted);
+ int ath12k_wifi7_ds_sta_state(struct ath12k *ar, struct ath12k_link_vif *arvif,
+ 			     struct ath12k_link_sta *arsta, bool enable);
++bool ath12k_wifi7_ds_rx_ethernet(struct ath12k_link_vif *arvif);
+ int ath12k_wifi7_ds_setup(struct ath12k_dp *dp);
+ int ath12k_wifi7_ds_cleanup(struct ath12k_dp *dp);
+ int ath12k_wifi7_ds_service(struct ath12k_dp *dp, int budget);
+@@ -39,6 +40,11 @@ static inline int ath12k_wifi7_ds_sta_st
+ 	return 0;
+ }
+ 
++static inline bool ath12k_wifi7_ds_rx_ethernet(struct ath12k_link_vif *arvif)
++{
++	return false;
++}
++
+ static inline int ath12k_wifi7_ds_setup(struct ath12k_dp *dp)
+ {
+ 	return 0;

@@ -1,0 +1,2 @@
+# The mesh setup changes the Wi-Fi configuration without a reload event.
+[ "$ACTION" = add ] && [ "$DEVTYPE" = wlan ] && /usr/sbin/ln6001-offload apply
