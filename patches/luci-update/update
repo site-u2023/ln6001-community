@@ -1,0 +1,56 @@
+#!/bin/sh
+# LN6001 270102: replace the LuCI pages for MLO and libiwinfo, without flashing.
+#   sh update            apply
+#   sh update restore    put the original files back
+# Needs firmware based on r0-396cb99 270102. No reboot, Wi-Fi stays up.
+U=https://raw.githubusercontent.com/site-u2023/ln6001-community/main/patches/luci-update/root
+R=${R-}; B=$R/root/luci-update-old; T=$R/tmp/luci-update-new
+SUMS='89bb9fec0d009f01cd4101417961d1b2a71e2c2610b4f386d5f08ef30fe49bff  usr/lib/libiwinfo.so.20230701
+89bbfc0252e25679a1e569a24997e044379763290502dcb67328347afa5d86bb  usr/lib/lua/luci/i18n/base.ja.lmo
+6afc1b88b6dafd2be3dad96f5a0d1c389796570bb31e99089f225ca6e48ec3ad  usr/share/rpcd/acl.d/luci-base.json
+1e71eb0bab77d766b55218689aeebe440245d7e9d414d496b04c152740e184f7  usr/share/rpcd/ucode/luci
+7d5544f31b1729cb4ce247f5da3c6af978e5221f87dcd64ead7ec8e28ccdec75  usr/share/ucode/luci/template/header.ut
+b1c47a9edb8f747343390fcad4eea0b9fc583e5f773951b3655209959cfb8438  usr/share/ucode/luci/version.uc
+68a87f7e8c73bbf48d9ca75b7f0bc482d9c66ee58f7f1fbcf006db92c33266a9  www/luci-static/resources/network.js
+c369a6f5cb23244a4045426975bb8e4ae68e22ba3e3595107b15b5f35465a70a  www/luci-static/resources/view/network/wireless.js
+2b339222c42cfb6c060309fc8e467330b106847dd833bf443bd7855a6c148ad8  www/luci-static/resources/view/status/include/60_wifi.js'
+stop() { echo "STOP: $*" >&2; rm -rf "$T"; exit 1; }
+list() { echo "$SUMS" | cut -c67-; }
+same() { (cd "$1/" && echo "$SUMS" | sha256sum -c) >/dev/null 2>&1; }
+put() { # copy next to each file first, then swap them, so that running programs are safe
+	l=$(cd "$1" && find . -type f | cut -c3-)
+	for f in $l; do cp -p "$1/$f" "$R/$f.new" || { for g in $l; do rm -f "$R/$g.new"; done; stop "no space"; }; done
+	for f in $l; do mv -f "$R/$f.new" "$R/$f"; done
+}
+finish() {
+	rm -rf "$T"
+	[ -n "$R" ] || { rm -rf /tmp/luci-indexcache.* /tmp/luci-modulecache; /etc/init.d/rpcd restart; /etc/init.d/uhttpd restart; }
+	echo "OK: $*"; exit 0
+}
+
+V=$(sed -n "s/^DISTRIB_REVISION='\(.*\)'/\1/p" "$R/etc/openwrt_release")
+case $V in r0-396cb99-*270102) ;; *) stop "$V is not based on r0-396cb99 270102";; esac
+# A backup of another firmware is of no use.
+[ ! -d "$B" ] || [ "$(cat "$B/version")" = "$V" ] || rm -rf "$B"
+
+if [ "$1" = restore ]; then
+	[ -d "$B" ] || stop "nothing to restore"
+	put "$B/root"; rm -rf "$B"; finish "original files are back"
+fi
+! same "$R" || { echo "Already applied"; exit 0; }
+[ -d "$B" ] || ! grep -q getWifiLinkTxPower "$R/usr/share/rpcd/ucode/luci" || { echo "This firmware already contains the changes"; exit 0; }
+
+rm -rf "$T"; L=$(dirname "$0")/root
+for f in $(list); do
+	mkdir -p "$T/${f%/*}"
+	if [ -d "$L" ]; then cp "$L/$f" "$T/$f"; else wget -qO "$T/$f" "$U/$f"; fi || stop "cannot get $f"
+	chmod "$(case $f in *.so.*) echo 755;; *) echo 644;; esac)" "$T/$f"
+done
+same "$T" || stop "a file is damaged"
+# Only files without a backup are saved, so that a later update keeps the originals.
+mkdir -p "$B" && echo "$V" >"$B/version" || stop "no backup"
+for f in $(list); do
+	[ -e "$B/root/$f" ] || { mkdir -p "$B/root/${f%/*}" && cp -p "$R/$f" "$B/f.tmp" && mv "$B/f.tmp" "$B/root/$f"; } || stop "no backup"
+done
+put "$T"; same "$R" || stop "check failed, run restore"
+finish "$(list | wc -l) files replaced"
