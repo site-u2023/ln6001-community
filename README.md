@@ -6,7 +6,7 @@
 
 ### バージョン
 
-`r0-396cb99-ppe-ds-270102`
+`r0-396cb99-ppe-ds2-270102`
 
 LuCI の「コミュニティファームウェア」は、公式リリース以外のバージョン文字列をすべて「テスト版」と表示します。本フォークもこの表示になります。
 
@@ -19,6 +19,7 @@ LuCI の「コミュニティファームウェア」は、公式リリース以
 | Wi-Fi | 対応。Direct Switch の対象外の下りは、PPE で処理したパケットを CPU 経由で Wi-Fi に渡すため、CPU 負荷は残る |
 | Direct Switch（PPE と Wi-Fi の間の直接転送） | 5 GHz / 6 GHz の上りと下りに対応。ハードウェアオフロードの有効化と連動 |
 | WAN の上り速度の調整 | 対応。`ppe-limit` で設定する |
+| LuCI の MLO 対応 | 表示と切り替えに対応 |
 
 ### 設定
 
@@ -88,7 +89,7 @@ LN6001 1 台、PPPoE、Wi-Fi の下り。ファームウェアは 270102 + PPE +
 | iPhone（5 GHz、Wi-Fi 6、80 MHz） | 記録なし | 無効 | 記録なし | 約 8% |
 | 同上 | 記録なし | 有効 | 記録なし | 約 1% |
 
-未検証：長時間の負荷、5 GHz の上り、MLO、メッシュ、WDS、Wi-Fi チップの異常停止からの復旧。IPQ9574 への対応部分は、原作者が試験用（Experimental, for testing only）としています。
+未検証：長時間の負荷、5 GHz の上り、メッシュ、WDS、Wi-Fi チップの異常停止からの復旧。IPQ9574 への対応部分は、原作者が試験用（Experimental, for testing only）としています。
 
 #### 無効時の動作の変更
 
@@ -99,6 +100,50 @@ Direct Switch のパッチにより、ハードウェアオフロードが無効
 - QCN9274 の受信バッファを双方向の DMA として割り当てる
 - PPE が Wi-Fi 宛てパケットの VLAN タグを除去する
 - 起動時に Direct Switch 用のリングと 2,048 個のバッファを確保する
+
+### LuCI の MLO 対応
+
+1 つの SSID を複数の無線で使う設定（`wireless` の `list device`）を、LuCI の無線ごとに表示します。MLO の有効と無効は編集画面で切り替えます。
+
+| 画面 | 内容 |
+| --- | --- |
+| 「ネットワーク」→「無線」 | 無線ごとに行を表示し、リンクごとのチャンネル、周波数、BSSID と、MLO で使う周波数帯を表示する |
+| 同「編集」の「動作周波数」の「MLO」 | 有効にすると、同じチップの Wi-Fi 7 の無線（LN6001 では 5 GHz と 6 GHz）を 1 つの SSID にまとめる。無効にすると、同じ SSID を無線ごとに個別に使う。MLO と 6 GHz の接続は WPA3 になる |
+| 同「編集」の送信出力 | リンクごとの値を表示する |
+| 同「無効」「有効」「削除」 | SSID を使うすべての無線に適用する |
+| 「ステータス」→「概要」 | 無線ごとに SSID を表示し、端末は 1 回だけ表示する |
+
+信号強度とビットレートは MLO 全体の値のため、各無線の行に同じ値が表示されます。
+
+### r0-396cb99-ppe-ds-270102 からの修正
+
+| 内容 | 修正 | 入れ方 |
+| --- | --- | --- |
+| Direct Switch の使用中に空きメモリーが減少する | 再利用する受信バッファをページフラグメントではなく slab から確保する | ビルドと書き込みが必要 |
+| MLO 端末の信号強度が 0 dBm と表示される場合がある | 測定値のないリンクの信号強度を未設定として扱う | ビルドと書き込みが必要 |
+| MLO の SSID が LuCI の 1 つの無線にしか正しく表示されない | 無線ごとに表示する | スクリプト、またはビルド |
+| MLO の切り替えが LuCI でできない | 編集画面の「動作周波数」に「MLO」を追加する | スクリプト、またはビルド |
+| 3.2 Gbps を超える端末がいると、平均ビットレートが 0 や小さい値になる | iwinfo の平均の計算を 32 ビットにする | スクリプト、またはビルド |
+
+#### 書き込まずに LuCI を更新する
+
+`r0-396cb99-*-270102` の動作中に、変更した 9 ファイルだけを置き換えます。再起動は不要で、Wi-Fi は切断されません。
+
+```sh
+wget -qO /tmp/update https://raw.githubusercontent.com/site-u2023/ln6001-community/main/patches/luci-update/update && sh /tmp/update
+```
+
+元のファイルに戻す場合：
+
+```sh
+wget -qO /tmp/update https://raw.githubusercontent.com/site-u2023/ln6001-community/main/patches/luci-update/update && sh /tmp/update restore
+```
+
+- 版または SHA256 が一致しない場合は、変更せずに停止します。
+- 元のファイルは `/root/luci-update-old` に保存します。
+- `sysupgrade` を行うと、書き込んだファームウェアのファイルに戻ります。
+- 同じ変更を含むビルドでは、何も変更しません。
+- ファイルの取得元とライセンスは [patches/luci-update/README.md](patches/luci-update/README.md) にあります。
 
 ### Wi-Fi の上り速度の改善（ppe-limit）
 
@@ -179,8 +224,11 @@ service ppe-limit status     # qdisc tbf と offloaded が出力されれば動�
 | 有線 LAN | 261231 + PPE パッチ | オフロード動作を確認 |
 | Direct Switch（5 GHz、6 GHz の下り） | 270102 + PPE + Direct Switch の試験版 | 動作を確認。[測定結果](#測定結果) |
 | Direct Switch（6 GHz の上り） | 同上 | みんなのネット回線速度 5 回、Speedtest 6 回を完走 |
+| 空きメモリー（Direct Switch 使用中、25 分） | 上記に受信バッファの修正を加えた試験版 | 444 MB から 429 MB。slab の使用量は 115 MB で一定。修正前は 5 分あたり約 6.5 MB 減少 |
+| LuCI の「無線」と「概要」での MLO 表示 | 上記に信号強度と LuCI の修正を加えた試験版 | 5 GHz と 6 GHz の両方に SSID を表示。信号強度は -40 dBm 前後 |
+| LuCI の MLO の切り替え、リンクごとの送信出力 | 同上に更新用スクリプトを適用 | 有効から無効、有効への切り替えを確認。送信出力は両リンクとも 18 dBm |
 
-未検証：MAP-E、DS-Lite、メッシュ、L2 オフロード。
+未検証：MAP-E、DS-Lite、メッシュ、L2 オフロード、受信バッファの修正後の長時間の空きメモリー、MLO の SSID の「無効」「有効」「削除」、平均ビットレートの修正、更新用スクリプトの GitHub からの取得。
 
 ### 排他利用
 
@@ -209,7 +257,9 @@ OpenWrt PR #24178 をベースに、公開済みの修正を統合していま�
 | MLO 端末の Direct Switch 対応、切断した端末のフレームの扱い（方式を参考に書き直し） | ViKing | VIKINGYFY/immortalwrt の[コミット 7bc6567](https://github.com/VIKINGYFY/immortalwrt/commit/7bc656729fae85d3222559bb8602f0b912d58af8) |
 | Direct Switch の上りに必要な受信形式 | Łukasz Szczur | LS3434/openwrt-sbe1v1k の[コミット 494fd54](https://github.com/LS3434/openwrt-sbe1v1k/commit/494fd548ccd20a50338458030e72aee78a42fb8c) |
 | 受信ディスクリプターのサービスコード | JiaY-shi | LS3434/openwrt-sbe1v1k の[コミット 720f5ac](https://github.com/LS3434/openwrt-sbe1v1k/commit/720f5ac05e8bed52271e7cf79a81ad85729dfc9c) |
-| 270102 への適合、L2 オフロードの既定無効化、PPPoE MTU への追従、`ln6001-offload` | siteU | 本フォーク |
+| 複数の無線で使う SSID の LuCI 表示 | Stepan Mazurov | [LuCI PR #8893](https://github.com/openwrt/luci/pull/8893) |
+| 無線の配列形式（`list device`）への LuCI の対応 | Michael Pfeifroth | [LuCI PR #9040](https://github.com/openwrt/luci/pull/9040)（`wireless.js` の部分） |
+| 270102 への適合、L2 オフロードの既定無効化、PPPoE MTU への追従、`ln6001-offload`、受信バッファ、信号強度、平均ビットレートの修正、LuCI のリンクごとの表示と MLO の切り替え | siteU | 本フォーク |
 
 ## English (about this fork)
 
@@ -217,7 +267,7 @@ A fork of [ikm-san/ln6001-community](https://github.com/ikm-san/ln6001-community
 
 ### Version
 
-`r0-396cb99-ppe-ds-270102`
+`r0-396cb99-ppe-ds2-270102`
 
 The Community Firmware page in LuCI labels every version string other than an official release as a test build. This fork is shown that way too.
 
@@ -230,6 +280,7 @@ The Community Firmware page in LuCI labels every version string other than an of
 | Wi-Fi | Supported. For downloads without Direct Switch, the CPU passes packets from the PPE to Wi-Fi, so some CPU load remains |
 | Direct Switch (PPE and Wi-Fi without the CPU) | Supported for 5 GHz and 6 GHz uploads and downloads, follows hardware offloading |
 | WAN upload rate limit | Supported, set with `ppe-limit` |
+| MLO in LuCI | Shown and switched |
 
 ### Configuration
 
@@ -299,7 +350,7 @@ One LN6001, PPPoE, downloads over Wi-Fi. The firmware was a test build of 270102
 | iPhone (5 GHz, Wi-Fi 6, 80 MHz) | Not recorded | Off | Not recorded | About 8% |
 | Same | Not recorded | On | Not recorded | About 1% |
 
-Not tested: sustained load, 5 GHz uploads, MLO, mesh, WDS and recovery from a Wi-Fi firmware crash. The author of the IPQ9574 support marks it "Experimental, for testing only".
+Not tested: sustained load, 5 GHz uploads, mesh, WDS and recovery from a Wi-Fi firmware crash. The author of the IPQ9574 support marks it "Experimental, for testing only".
 
 #### Changes while disabled
 
@@ -310,6 +361,50 @@ The Direct Switch patches also change the following while hardware offloading is
 - Receive buffers of the QCN9274 are mapped for DMA in both directions
 - The PPE removes VLAN tags from packets to Wi-Fi
 - The rings and 2,048 buffers of Direct Switch are allocated at boot
+
+### MLO in LuCI
+
+LuCI shows an SSID that uses several radios (`list device` in `wireless`) on each of them. The edit page turns MLO on and off.
+
+| Page | Details |
+| --- | --- |
+| Network → Wireless | One row per radio, with the channel, frequency and BSSID of each link and the bands joined by MLO |
+| MLO under Operating frequency on its edit page | On: joins the Wi-Fi 7 radios of the same chip (5 GHz and 6 GHz on the LN6001) in one SSID. Off: uses the same SSID on each radio separately. MLO and 6 GHz connections use WPA3 |
+| Transmit power on its edit page | The value of each link |
+| Disable, Enable and Remove on that page | Apply to all radios of the SSID |
+| Status → Overview | The SSID on each radio, and each station once |
+
+Signal and bitrate belong to the whole MLO connection, so every row shows the same values.
+
+### Fixes since r0-396cb99-ppe-ds-270102
+
+| Problem | Fix | Delivery |
+| --- | --- | --- |
+| Free memory falls while Direct Switch is in use | Reused receive buffers come from the slab instead of page fragments | Build and flash |
+| The signal of MLO stations can read 0 dBm | The signal of a link without a measurement is left unset | Build and flash |
+| LuCI shows an MLO SSID correctly on one radio only | It is shown on each radio | Script or build |
+| LuCI cannot switch MLO | The operating frequency on the edit page has an MLO option | Script or build |
+| The average bitrate is 0 or too low with a station above 3.2 Gbit/s | iwinfo calculates it in 32 bits | Script or build |
+
+#### Updating LuCI without flashing
+
+Replaces only the nine changed files of a running `r0-396cb99-*-270102`. It needs no reboot and does not disconnect Wi-Fi.
+
+```sh
+wget -qO /tmp/update https://raw.githubusercontent.com/site-u2023/ln6001-community/main/patches/luci-update/update && sh /tmp/update
+```
+
+To put the original files back:
+
+```sh
+wget -qO /tmp/update https://raw.githubusercontent.com/site-u2023/ln6001-community/main/patches/luci-update/update && sh /tmp/update restore
+```
+
+- It stops without a change when the version or a SHA256 does not match.
+- The original files are kept in `/root/luci-update-old`.
+- `sysupgrade` returns to the files of the flashed firmware.
+- A build that contains the same changes is left alone.
+- [patches/luci-update/README.md](patches/luci-update/README.md) lists the sources and licenses of the files.
 
 ### Faster Wi-Fi uploads (ppe-limit)
 
@@ -339,8 +434,11 @@ One LN6001 on a PPPoE line.
 | Wired LAN | 261231 + PPE patches | Offloaded |
 | Direct Switch (5 GHz and 6 GHz downloads) | Test build of 270102 + PPE + Direct Switch | Working, see [Measurements](#measurements) |
 | Direct Switch (6 GHz uploads) | Same | Completed 5 runs of minsoku.net and 6 runs of Speedtest |
+| Free memory (25 minutes with Direct Switch) | The test build above + the receive buffer fix | From 444 MB to 429 MB, slab use constant at 115 MB. Before the fix, about 6.5 MB less every 5 minutes |
+| MLO in Network → Wireless and Status → Overview | The test build above + the signal and LuCI fixes | SSID shown on 5 GHz and 6 GHz, signal around -40 dBm |
+| MLO option and transmit power of each link in LuCI | Same, with the update script applied | Switched off and on again. 18 dBm on both links |
 
-Not tested: MAP-E, DS-Lite, mesh and L2 offload.
+Not tested: MAP-E, DS-Lite, mesh, L2 offload, free memory over a long time with the receive buffer fix, Disable, Enable and Remove for an MLO SSID, the average bitrate fix and fetching the update script from GitHub.
 
 ### Mutually exclusive features
 
@@ -369,7 +467,9 @@ Based on OpenWrt PR #24178 with published fixes. Each patch keeps its original a
 | Direct Switch for MLO stations and frames of departed stations (rewritten after this approach) | ViKing | VIKINGYFY/immortalwrt [commit 7bc6567](https://github.com/VIKINGYFY/immortalwrt/commit/7bc656729fae85d3222559bb8602f0b912d58af8) |
 | Receive format needed for Direct Switch uploads | Łukasz Szczur | LS3434/openwrt-sbe1v1k [commit 494fd54](https://github.com/LS3434/openwrt-sbe1v1k/commit/494fd548ccd20a50338458030e72aee78a42fb8c) |
 | Service code of the receive descriptor | JiaY-shi | LS3434/openwrt-sbe1v1k [commit 720f5ac](https://github.com/LS3434/openwrt-sbe1v1k/commit/720f5ac05e8bed52271e7cf79a81ad85729dfc9c) |
-| Adaptation to this tree, L2 off by default, negotiated PPPoE MTU, `ln6001-offload` | siteU | This fork |
+| SSIDs on several radios in LuCI | Stepan Mazurov | [LuCI PR #8893](https://github.com/openwrt/luci/pull/8893) |
+| Lists of radios (`list device`) in LuCI | Michael Pfeifroth | [LuCI PR #9040](https://github.com/openwrt/luci/pull/9040), the `wireless.js` part |
+| Adaptation to this tree, L2 off by default, negotiated PPPoE MTU, `ln6001-offload`, receive buffer, signal and average bitrate fixes, link details and the MLO option in LuCI | siteU | This fork |
 
 ---
 
