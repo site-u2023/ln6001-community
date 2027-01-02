@@ -1,0 +1,94 @@
+From 29f7de7f6370d0558366b4fad4d3f0ca713634c6 Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 04:56:22 +0000
+Subject: [PATCH 08/10] luci-mod-network, luci-mod-status: label MLO networks
+
+An MLO network appears once below each of its radios, just like two
+separate networks with the same SSID. Show the bands it joins, for
+example "MLO: 5 GHz + 6 GHz". Disabled radios are left out.
+
+Assisted-by: Claude
+---
+ .../htdocs/luci-static/resources/network.js   | 20 +++++++++++++++++++
+ .../resources/view/network/wireless.js        |  6 ++++--
+ .../resources/view/status/include/60_wifi.js  |  1 +
+ 3 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/modules/luci-base/htdocs/luci-static/resources/network.js b/modules/luci-base/htdocs/luci-static/resources/network.js
+index a24115089e..452ebe61e3 100644
+--- a/modules/luci-base/htdocs/luci-static/resources/network.js
++++ b/modules/luci-base/htdocs/luci-static/resources/network.js
+@@ -4021,6 +4021,26 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 		return this.ubus('net', 'config', 'mode') || this.get('mode') || 'ap';
+ 	},
+ 
++	/**
++	 * Get the bands joined by Multi-Link Operation (MLO).
++	 *
++	 * @returns {null|string}
++	 * Returns the bands of all enabled radios of the network, e.g.
++	 * `5 GHz + 6 GHz`, or `null` when MLO is not enabled for it.
++	 */
++	getMLOBands() {
++		if (this.get('mlo') != '1')
++			return null;
++
++		const bands = L.toArray(this.get('device'))
++			.filter(radio => uci.get('wireless', radio, 'disabled') != '1')
++			.map(radio => uci.get('wireless', radio, 'band'))
++			.filter(band => band)
++			.map(band => band.replace(/^2g$/, '2.4g').replace('g', ' GHz'));
++
++		return bands.length ? bands.join(' + ') : null;
++	},
++
+ 	/**
+ 	 * Get the configured SSID of the wireless network.
+ 	 *
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index f54724ee2a..b959f62577 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -165,8 +165,9 @@ function render_network_status(radioNet) {
+ 		_('Mode'),       mode,
+ 		_('BSSID'),      (!changecount && is_assoc) ? bssid : null,
+ 		_('Encryption'), (!changecount && is_assoc) ? radioNet.getActiveEncryption() ?? _('None') : null,
++		_('MLO'),        radioNet.getMLOBands(),
+ 		'',            status_text
+-	], [ ' | ', E('br') ]);
++	], [ ' | ', E('br'), ' | ', E('br'), E('br') ]);
+ }
+ 
+ function render_modal_status(node, radioNet) {
+@@ -189,6 +190,7 @@ function render_modal_status(node, radioNet) {
+ 	ui.itemlist(node.lastElementChild, [
+ 		_('Mode'),       mode,
+ 		_('SSID'),       radioNet.getSSID() ?? '?',
++		_('MLO'),        radioNet.getMLOBands(),
+ 		_('BSSID'),      is_assoc ? bssid : null,
+ 		_('Encryption'), is_assoc ? radioNet.getActiveEncryption() ?? _('None') : null,
+ 		_('Channel'),    is_assoc ? `${radioNet.getChannel()} (${radioNet.getFrequency() ?? 0} ${_('GHz')})` : null,
+@@ -197,7 +199,7 @@ function render_modal_status(node, radioNet) {
+ 		_('Noise'),      (is_assoc && noise != null) ? `${noise} ${_('dBm')}` : null,
+ 		_('Bitrate'),    is_assoc ? `${radioNet.getBitRate() ?? 0} ${_('Mbit/s')}` : null,
+ 		_('Country'),    is_assoc ? radioNet.getCountryCode() : null
+-	], [ ' | ', E('br'), E('br'), E('br'), E('br'), E('br'), ' | ', E('br'), ' | ' ]);
++	], [ ' | ', E('br'), E('br'), E('br'), E('br'), E('br'), E('br'), ' | ', E('br'), ' | ' ]);
+ 
+ 	if (!is_assoc)
+ 		dom.append(node.lastElementChild, E('em', disabled ? _('Wireless is disabled') : _('Wireless is not associated')));
+diff --git a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
+index 1ea5c9c039..8e4cef0c45 100644
+--- a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
++++ b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
+@@ -156,6 +156,7 @@ return baseclass.extend({
+ 				'%s: %d dBm / %s: %d%%'.format(_('Signal'), net.getSignal(), _('Quality'), quality),
+ 				_('SSID'), net.getActiveSSID() || '?',
+ 				_('Mode'), net.getActiveMode(),
++				_('MLO'), net.getMLOBands(),
+ 				_('BSSID'), is_assoc ? (net.getActiveBSSID() || '-') : null,
+ 				_('Encryption'), is_assoc ? net.getActiveEncryption() : null,
+ 				_('Associations'), is_assoc ? (net.assoclist.length || '-') : null,
+-- 
+2.43.0
+

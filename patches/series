@@ -91,6 +91,8 @@ copy 20559-general-ppe-allow-a-virtual-port-per-radio.patch target/linux/qualcom
 copy 20609-general-ppe-exclude-kinds-of-flows.patch target/linux/qualcommbe/patches-6.18/0609-net-ethernet-qualcomm-ppe-exclude-kinds-of-flows.patch
 # Upstream 611, general #27943 mac80211: preserve DFS state on regulatory domain reapplication
 copy 20611-general-cfg80211-dfs-PR27943.patch package/kernel/mac80211/patches/subsys/611-wifi-cfg80211-preserve-dfs-and-radar-state.patch
+# Fork only, by siteU
+copy 20612-general-mac80211-do-not-report-a-signal-of-0-dBm-without-a-measurement.patch package/kernel/mac80211/patches/subsys/612-wifi-mac80211-do-not-report-a-signal-of-0-dBm-without-a-measurement.patch
 # Upstream general #24178 [RFC] qualcommbe: add PPE offload support, by Kenneth Kasilag
 copy 20767-general-flow-offload-publish-lwt-tunnel-metadata-PR24178.patch target/linux/generic/hack-6.18/767-net-flow-offload-publish-lwt-tunnel-metadata.patch
 copy 20768-general-ppp-publish-channel-lifecycle-events-PR24178.patch target/linux/generic/hack-6.18/768-net-ppp-publish-channel-lifecycle-events.patch
@@ -114,11 +116,15 @@ copy 20913-general-ath12k-use-Direct-Switch-on-multi-link-APs.patch package/kern
 # Fork only, by siteU
 copy 20916-general-ath12k-follow-the-PPE-offload-setting.patch package/kernel/mac80211/patches/ath12k/916-wifi-ath12k-follow-the-PPE-offload-setting.patch
 copy 20917-general-ath12k-enlarge-the-Direct-Switch-receive-ring.patch package/kernel/mac80211/patches/ath12k/917-wifi-ath12k-enlarge-the-Direct-Switch-receive-ring.patch
+copy 20918-general-ath12k-keep-Direct-Switch-RX-buffers-out-of-page-fragments.patch package/kernel/mac80211/patches/ath12k/918-wifi-ath12k-keep-Direct-Switch-RX-buffers-out-of-page-fragments.patch
 copy 20957-wifi-ath11k-ln6001-use-regional-regdb.patch package/kernel/mac80211/patches/ath11k/957-wifi-ath11k-ln6001-use-regional-regdb.patch
 # 3xxxx Packages and feeds
+# LuCI changes for networks on several radios by Stepan Mazurov, Michael Pfeifroth and siteU, see luci-mlo/
 copy 30010-feeds.patch community/feeds.patch
 copy 30020-prplmesh.patch community/prplmesh.patch
 apply 30050-wifi-and-hostapd.patch
 apply 30060-map-e.patch
 apply 30070-general-dnsmasq-retry-interrupted-probe.patch
 copy 30080-general-netifd-refresh-new-prefix-assignments.patch package/network/config/netifd/patches/080-refresh-new-prefix-assignments.patch
+# Fork only, by siteU
+copy 30090-general-iwinfo-fix-the-average-bitrate.patch package/network/utils/iwinfo/patches/200-nl80211-fix-the-average-bitrate.patch

@@ -1,0 +1,200 @@
+From dfb0f6d5d04a982492c35f2b377428ef7034cd7a Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 05:01:03 +0000
+Subject: [PATCH 09/10] luci-mod-network: add a switch for MLO
+
+An access point could join several radios by MLO only with a manual
+change of the configuration. Add a checkbox for access points on Wi-Fi 7
+radios of a chip which can join them, next to the channel width, as it is
+about the bands. It is still an option of the network, not of the radio.
+
+Checking it puts the network on all of these radios. Without MLO, the
+network stays on each of them as a separate BSS with the same SSID and
+passphrase. The encryption mode is not changed, as wifi-scripts derive
+what MLO and the 6 GHz link need.
+
+Add the Japanese translation of this and of the button titles for
+networks on several radios.
+
+Assisted-by: Claude
+---
+ modules/luci-base/po/ja/base.po               | 28 ++++++
+ .../resources/view/network/wireless.js        | 95 ++++++++++++++++++-
+ 2 files changed, 122 insertions(+), 1 deletion(-)
+
+diff --git a/modules/luci-base/po/ja/base.po b/modules/luci-base/po/ja/base.po
+index 035d9c608f..00b0d986cc 100644
+--- a/modules/luci-base/po/ja/base.po
++++ b/modules/luci-base/po/ja/base.po
+@@ -2663,6 +2663,18 @@ msgstr "無効"
+ msgid "Disables this interface for MPTCP"
+ msgstr ""
+ 
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "\"%h\" also exists as a separate network on %s. Remove or disable that network if it is no longer needed."
++msgstr "「%h」は、別のネットワークとして %s にもあります。不要な場合は、そのネットワークを削除または無効化してください。"
++
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "Delete this network from all of its radios"
++msgstr "すべての無線からこのネットワークを削除"
++
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "Disable this network on all of its radios"
++msgstr "すべての無線でこのネットワークを無効化"
++
+ #, fuzzy
+ msgid "Disassociate On Low Acknowledgement"
+ msgstr "確認応答が不安定な場合、接続解除"
+@@ -3411,6 +3423,10 @@ msgstr ""
+ msgid "Expected port number."
+ msgstr "正しいポート番号を指定してください。"
+ 
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "Enable this network on all of its radios"
++msgstr "すべての無線でこのネットワークを有効化"
++
+ #, fuzzy
+ msgid "Expecting a hexadecimal assignment hint"
+ msgstr "16進数の割り当てヒントである必要があります"
+@@ -7328,6 +7344,18 @@ msgstr "ポート状態:"
+ msgid "Ports"
+ msgstr "ポート"
+ 
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "Joins %s, so that Wi-Fi 7 clients can use them at the same time. MLO and 6 GHz connections use WPA3."
++msgstr "%s を 1 つにまとめ、Wi-Fi 7 の端末が同時に使えるようにします。MLO と 6 GHz の接続は WPA3 になります。"
++
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "MLO cannot be used with WEP."
++msgstr "MLO は WEP では使えません。"
++
++#: modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++msgid "MLO needs a passphrase of 8 to 63 characters."
++msgstr "MLO には 8～63 文字のパスフレーズが必要です。"
++
+ #, fuzzy
+ msgid "Potential negation of: %s"
+ msgstr "存在しない可能性があります: %s"
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index b959f62577..f3465edeb4 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -308,6 +308,42 @@ function edited_radio(map, section_id) {
+ 	return devs.find(d => map.lookupOption('_freq', d)) ?? devs[0];
+ }
+ 
++// The radios which can be joined by MLO with the given ones. MLO needs Wi-Fi 7
++// radios of the same chip, which have the "radio" option set.
++function mlo_radios(devs) {
++	const chip = d => JSON.stringify([ 'type', 'phy', 'path' ].map(opt => uci.get('wireless', d, opt)));
++	const radios = uci.sections('wireless', 'wifi-device').map(s => s['.name']).filter(d =>
++		uci.get('wireless', d, 'radio') != null &&
++		/^EHT/.test(uci.get('wireless', d, 'htmode')) &&
++		chip(d) == chip(devs[0]));
++
++	return (radios.length > 1 && devs.every(d => radios.includes(d))) ? radios : [];
++}
++
++// MLO is an option of the network, but it is about the bands. So show its
++// checkbox as the last column of the operating frequency, which belongs to the
++// radio. The option still finds its field, as it searches the whole map.
++function move_mlo_switch(modal) {
++	const field = modal?.querySelector('[data-name="mlo"]');
++	const width = modal?.querySelector('[data-name="_freq"] .htmode')?.parentNode;
++
++	if (!field || !width)
++		return;
++
++	const description = field.querySelector('.cbi-value-description');
++
++	field.title = description?.textContent.trim() ?? '';
++	description?.remove();
++
++	field.classList.remove('cbi-value', 'cbi-value-last');
++	field.querySelector('.cbi-value-title').classList.remove('cbi-value-title');
++	field.querySelector('.cbi-value-field').style = 'padding-top:.6em';
++	field.querySelector('.cbi-value-field').classList.remove('cbi-value-field');
++	field.style = 'float:left; margin-left:6px';
++
++	width.after(field);
++}
++
+ function add_dependency_permutations(o, deps) {
+ 	let res = [{}];
+ 
+@@ -1101,7 +1137,8 @@ return view.extend({
+ 			const inst = this.lookupRadioOrNetwork(section_id);
+ 
+ 			this.editWifiNetwork = inst && !inst.getWifiNetworks && is_shared_network(inst) ? inst : null;
+-			return form.GridSection.prototype.renderMoreOptionsModal.call(this, this.editWifiNetwork?.getName() ?? section_id, ev);
++			return form.GridSection.prototype.renderMoreOptionsModal.call(this, this.editWifiNetwork?.getName() ?? section_id, ev)
++				.then(() => move_mlo_switch(this.getActiveModalMap()));
+ 		};
+ 
+ 		s.lookupRadioOrNetwork = function(section_id) {
+@@ -1407,6 +1444,62 @@ return view.extend({
+ 						return mode;
+ 					};
+ 
++					const mlo_enabled = (radioNet.get('mlo') == '1');
++					const mlo_devs = mlo_enabled ? L.toArray(radioNet.get('device')) : mlo_radios(L.toArray(radioNet.get('device')));
++
++					if (mlo_devs.length) {
++						const bands = mlo_devs.map(d => uci.get('wireless', d, 'band')?.replace(/^2g$/, '2.4g').replace('g', ' GHz') ?? d);
++
++						o = ss.taboption('general', form.Flag, 'mlo', _('MLO'),
++							_('Joins %s, so that Wi-Fi 7 clients can use them at the same time. MLO and 6 GHz connections use WPA3.').format(bands.join(' + ')));
++						o.depends('mode', 'ap');
++						o.retain = true;
++
++						o.validate = function(section_id, value) {
++							const encryption = this.section.formvalue(section_id, 'encryption') ?? '';
++
++							if (value != '1')
++								return true;
++
++							if (/^wep/.test(encryption))
++								return _('MLO cannot be used with WEP.');
++
++							if (/^(psk|sae)/.test(encryption) && this.section.formvalue(section_id, '_wpa_key')?.length == 64)
++								return _('MLO needs a passphrase of 8 to 63 characters.');
++
++							return true;
++						};
++
++						o.write = function(section_id, value) {
++							if (uci.get('wireless', section_id, 'mlo') == '1')
++								return;
++
++							const ssid = this.section.formvalue(section_id, 'ssid');
++							const others = uci.sections('wireless', 'wifi-iface').filter(s =>
++								s['.name'] != section_id && s.disabled != '1' && s.ssid == ssid &&
++								L.toArray(s.device).some(d => mlo_devs.includes(d)));
++
++							uci.set('wireless', section_id, 'mlo', value);
++							uci.set('wireless', section_id, 'device', mlo_devs);
++
++							if (others.length)
++								ui.addNotification(null, E('p', _('"%h" also exists as a separate network on %s. Remove or disable that network if it is no longer needed.')
++									.format(ssid, others.flatMap(s => L.toArray(s.device)).join(', '))), 'warning');
++						};
++
++						// The network stays on all of its radios, as one BSS on each
++						o.remove = function(section_id) {
++							if (uci.get('wireless', section_id, 'mlo') != '1')
++								return;
++
++							uci.unset('wireless', section_id, 'mlo');
++
++							// one interface name cannot serve several BSSes
++							if (mlo_devs.length > 1)
++								uci.unset('wireless', section_id, 'ifname');
++						};
++					}
++
+ 					o = ss.taboption('general', form.Flag, 'hidden', _('Hide <abbr title="Extended Service Set Identifier">ESSID</abbr>'), _('Where the ESSID is hidden, clients may fail to roam and airtime efficiency may be significantly reduced.'));
+ 					o.depends('mode', 'ap');
+ 					o.depends('mode', 'ap-wds');
+-- 
+2.43.0
+

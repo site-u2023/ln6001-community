@@ -1,0 +1,44 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 10:40:00 +0900
+Subject: [PATCH] wifi: ath12k: keep Direct Switch RX buffers out of page fragments
+
+The RX buffers come from dev_alloc_skb(), twelve of them to a 32 KiB block
+of the page fragment cache, which is shared with every other receive path of
+the CPU. A block is only freed when all of its fragments are. That is fine
+while all buffers are replaced in turn, but Direct Switch posts the same
+buffers again and again, and only the few frames which take the CPU path
+replace theirs. The buffers left over from a block keep all of it, and each
+replacement can claim another one, up to 32 KiB for each of the rx_desc_count
+buffers.
+
+Use a slab object for each buffer of a device which shares its buffers with
+the PPE. Its space is reused as soon as the buffer is gone. The headroom
+stays the same.
+
+Assisted-by: Claude
+Signed-off-by: siteU <site-u2023@users.noreply.github.com>
+---
+--- a/drivers/net/wireless/ath/ath12k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/dp_rx.c
+@@ -136,8 +136,19 @@ int ath12k_dp_rx_bufs_replenish(struct ath12k_dp *dp,
+ 	}
+
+ 	while (num_remain > 0) {
+-		skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
+-				    DP_RX_BUFFER_ALIGN_SIZE);
++		/* Direct Switch reuses RX buffers for a long time. Give each its
++		 * own slab object, so that one cannot pin a 32 KiB page fragment
++		 * block whose other fragments are long gone.
++		 */
++		if (dp->ds_rx_bidir) {
++			skb = alloc_skb(NET_SKB_PAD + DP_RX_BUFFER_SIZE +
++					DP_RX_BUFFER_ALIGN_SIZE, GFP_ATOMIC);
++			if (skb)
++				skb_reserve(skb, NET_SKB_PAD);
++		} else {
++			skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
++					    DP_RX_BUFFER_ALIGN_SIZE);
++		}
+ 		if (!skb)
+ 			break;
+

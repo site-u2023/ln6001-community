@@ -1,0 +1,147 @@
+From 0dbe72f3e41293c6e8b280971c482105498a54f3 Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 02:00:22 +0000
+Subject: [PATCH 4/7] luci-base: take the links of an AP MLD from hostapd
+
+All links of an AP MLD share one interface, for which iwinfo reports no
+channel and no frequency, and the MLD address as the BSSID. Each radio of
+the network then shows the same BSSID, and the configured channel without
+a frequency.
+
+Read the links from the get_status method of hostapd and use the one that
+belongs to the radio. Treat the transmit power of 0 dBm that iwinfo
+reports for such an interface as unknown.
+
+Assisted-by: Claude
+---
+ .../htdocs/luci-static/resources/network.js   | 66 +++++++++++++++++--
+ .../root/usr/share/rpcd/acl.d/luci-base.json  |  1 +
+ 2 files changed, 62 insertions(+), 5 deletions(-)
+
+diff --git a/modules/luci-base/htdocs/luci-static/resources/network.js b/modules/luci-base/htdocs/luci-static/resources/network.js
+index fd943b0ba2..a24115089e 100644
+--- a/modules/luci-base/htdocs/luci-static/resources/network.js
++++ b/modules/luci-base/htdocs/luci-static/resources/network.js
+@@ -230,6 +230,53 @@ function getWifiSidByIfname(ifname) {
+ 	return null;
+ }
+ 
++function freqToChannel(freq) {
++	if (freq == 2484)
++		return 14;
++
++	if (freq < 2484)
++		return (freq - 2407) / 5;
++
++	if (freq == 5935)
++		return 2;
++
++	return (freq - (freq < 5950 ? 5000 : 5950)) / 5;
++}
++
++/* iwinfo does not know the links of an AP MLD, so that the channel, the
++ * frequency and the BSSID of each link are taken from hostapd. The link ID
++ * is the index of the radio, see mld_link_id in wifi-scripts. */
++function loadWifiLinks(s) {
++	const links = {};
++
++	for (let radioname in s.radios) {
++		const radio = s.radios[radioname];
++
++		if (radio?.config?.radio == null)
++			continue;
++
++		for (let netstate of L.toArray(radio.interfaces)) {
++			const ifname = netstate?.ifname;
++
++			if (!netstate?.config?.mlo || !s.hostapd[ifname]?.get_status)
++				continue;
++
++			links[ifname] ??= L.resolveDefault(rpc.declare({
++				object: 'hostapd.%s'.format(ifname),
++				method: 'get_status',
++				expect: { links: [] }
++			})(), []);
++
++			links[ifname] = links[ifname].then(list => {
++				netstate.link = list.find(l => l.link_id == radio.config.radio && l.freq > 0);
++				return list;
++			});
++		}
++	}
++
++	return Promise.all(Object.values(links));
++}
++
+ function getWifiNetidBySid(sid, radioname) {
+ 	const s = uci.get('wireless', sid);
+ 	if (s != null && s['.type'] == 'wifi-iface') {
+@@ -537,8 +584,8 @@ function initNetworkState(refresh) {
+ 						s.hostapd[m[1]] = res[k];
+ 				}
+ 
+-				return (_state = s);
+-			});
++				return loadWifiLinks(s);
++			}).then(() => (_state = s));
+ 		});
+ 		} // end if (refresh || !_init)
+ 
+@@ -4206,7 +4253,8 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 	 * information.
+ 	 */
+ 	getActiveBSSID() {
+-		return this.ubus('net', 'iwinfo', 'bssid') || this.ubus('net', 'config', 'bssid') || this.get('bssid');
++		return this.ubus('net', 'link', 'bssid')?.toUpperCase() ||
++			this.ubus('net', 'iwinfo', 'bssid') || this.ubus('net', 'config', 'bssid') || this.get('bssid');
+ 	},
+ 
+ 	/**
+@@ -4501,7 +4549,7 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 	 * available.
+ 	 */
+ 	getFrequency() {
+-		const freq = this.ubus('net', 'iwinfo', 'frequency');
++		const freq = this.ubus('net', 'link', 'freq') ?? this.ubus('net', 'iwinfo', 'frequency');
+ 
+ 		if (freq != null && freq > 0)
+ 			return '%.03f'.format(freq / 1000);
+@@ -4535,6 +4583,11 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 	 * or `null` if it cannot be determined.
+ 	 */
+ 	getChannel() {
++		const freq = this.ubus('net', 'link', 'freq');
++
++		if (freq != null)
++			return freqToChannel(freq);
++
+ 		return this.ubus('net', 'iwinfo', 'channel') || this.ubus('dev', 'config', 'channel') || this.get('channel');
+ 	},
+ 
+@@ -4579,7 +4632,10 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 	 * `ubus` runtime information or `null` if it cannot be determined.
+ 	 */
+ 	getTXPower() {
+-		return this.ubus('net', 'iwinfo', 'txpower');
++		const power = this.ubus('net', 'iwinfo', 'txpower');
++
++		/* iwinfo reports 0 for an AP MLD, as the links have the power */
++		return (power === 0 && this.ubus('net', 'link') != null) ? null : power;
+ 	},
+ 
+ 	/**
+diff --git a/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json b/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
+index c043c05b9d..aafe6f025a 100644
+--- a/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
++++ b/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
+@@ -37,6 +37,7 @@
+ 		"description": "Grant access to network status information",
+ 		"read": {
+ 			"ubus": {
++				"hostapd.*": [ "get_status" ],
+ 				"luci-rpc": [ "getBoardJSON", "getHostHints", "getNetworkDevices", "getWirelessDevices" ],
+ 				"network": [ "get_proto_handlers" ],
+ 				"network.device": [ "status" ],
+-- 
+2.43.0
+

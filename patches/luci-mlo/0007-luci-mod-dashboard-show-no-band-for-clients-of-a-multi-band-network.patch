@@ -1,0 +1,32 @@
+From fb928b02c3dae68f0079864ba4035db2860914a2 Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 02:00:23 +0000
+Subject: [PATCH 7/7] luci-mod-dashboard: show no band for clients of a
+ multi-band network
+
+A client of a network on several radios can use any of them, so that the
+band of the first radio says nothing about it.
+
+Assisted-by: Claude
+---
+ .../luci-static/resources/view/dashboard/include/30_wifi.js   | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/modules/luci-mod-dashboard/htdocs/luci-static/resources/view/dashboard/include/30_wifi.js b/modules/luci-mod-dashboard/htdocs/luci-static/resources/view/dashboard/include/30_wifi.js
+index 763f34e8c6..9a8b66aff8 100644
+--- a/modules/luci-mod-dashboard/htdocs/luci-static/resources/view/dashboard/include/30_wifi.js
++++ b/modules/luci-mod-dashboard/htdocs/luci-static/resources/view/dashboard/include/30_wifi.js
+@@ -361,7 +361,9 @@ return baseclass.extend({
+ 		}
+ 
+ 		for (let i = 0; i < networks.length; i++) {
+-			const band = this.frequencyBand(networks[i].getFrequency());
++			/* a client of a network on several radios can use any of them */
++			const shared = L.toArray(networks[i].get('device')).length > 1;
++			const band = shared ? null : this.frequencyBand(networks[i].getFrequency());
+ 
+ 			for (let k = 0; k < networks[i].assoclist.length; k++) {
+ 				const bss = networks[i].assoclist[k];
+-- 
+2.43.0
+

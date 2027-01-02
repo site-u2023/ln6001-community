@@ -1,0 +1,214 @@
+From 966f7b572e93bfa9b651429d31e76fd1c02678be Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 02:00:22 +0000
+Subject: [PATCH 5/7] luci-mod-network: switch and remove networks on several
+ radios
+
+Show Disable and Remove for a network on several radios again. They act on
+the network as a whole, and the title says so. Whether the network is
+disabled follows the radio of the row, so that the action always matches
+the label when only one of the radios is disabled.
+
+Take the default of the management frame protection from the radio being
+edited. Do not limit the encryption modes to those of 6 GHz when the
+network is on another band too: wifi-scripts derive the mode of the 6 GHz
+link, and saving the limited choice would change the other links.
+
+When joining a network, remove a shared network only from that radio, and
+keep it enabled on the others.
+
+Assisted-by: Claude
+---
+ .../resources/view/network/wireless.js        | 85 ++++++++++++-------
+ 1 file changed, 55 insertions(+), 30 deletions(-)
+
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index 93d74c665d..f54724ee2a 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -192,7 +192,7 @@ function render_modal_status(node, radioNet) {
+ 		_('BSSID'),      is_assoc ? bssid : null,
+ 		_('Encryption'), is_assoc ? radioNet.getActiveEncryption() ?? _('None') : null,
+ 		_('Channel'),    is_assoc ? `${radioNet.getChannel()} (${radioNet.getFrequency() ?? 0} ${_('GHz')})` : null,
+-		_('Tx-Power'),   is_assoc ? `${radioNet.getTXPower()} ${_('dBm')}` : null,
++		_('Tx-Power'),   is_assoc ? `${radioNet.getTXPower() ?? '?'} ${_('dBm')}` : null,
+ 		_('Signal'),     is_assoc ? `${radioNet.getSignal()} ${_('dBm')}` : null,
+ 		_('Noise'),      (is_assoc && noise != null) ? `${noise} ${_('dBm')}` : null,
+ 		_('Bitrate'),    is_assoc ? `${radioNet.getBitRate() ?? 0} ${_('Mbit/s')}` : null,
+@@ -256,12 +256,18 @@ function wifi_row_id(wifi) {
+ 	return is_shared_network(wifi) ? wifi.getID() : wifi.getName();
+ }
+ 
+-function network_updown(id, map, ev) {
+-	const radios = L.toArray(uci.get('wireless', id, 'device'));
+-	const disabled = (uci.get('wireless', id, 'disabled') == '1') ||
+-	               radios.some(radio => uci.get('wireless', radio, 'disabled') == '1');
++function is_disabled_network(wifi) {
++	return wifi.get('disabled') == '1' ||
++		uci.get('wireless', wifi.getWifiDeviceName(), 'disabled') == '1';
++}
++
++// A section shared by several radios is switched on all of them. Whether it is
++// on or off is decided by the radio of the row, like the label of the button.
++function network_updown(wifi, map, ev) {
++	const id = wifi.getName();
++	const radios = L.toArray(wifi.get('device'));
+ 
+-	if (disabled) {
++	if (is_disabled_network(wifi)) {
+ 		uci.unset('wireless', id, 'disabled');
+ 		radios.forEach(radio => uci.unset('wireless', radio, 'disabled'));
+ 	}
+@@ -293,6 +299,13 @@ function next_free_sid(offset) {
+ 	return sid;
+ }
+ 
++// The radio being edited, for a section which can be shared by several radios.
++function edited_radio(map, section_id) {
++	const devs = L.toArray(uci.get('wireless', section_id, 'device'));
++
++	return devs.find(d => map.lookupOption('_freq', d)) ?? devs[0];
++}
++
+ function add_dependency_permutations(o, deps) {
+ 	let res = [{}];
+ 
+@@ -312,7 +325,7 @@ function add_dependency_permutations(o, deps) {
+ // eht_compat_default(), read htmode from the radio's frequency/width widget, so
+ // that the default follows a change made in the same modal.
+ function ieee80211w_default(section_id) {
+-	const dev = uci.get('wireless', section_id, 'device');
++	const dev = edited_radio(this.map, section_id);
+ 	let htmode = dev ? uci.get('wireless', dev, 'htmode') : null;
+ 
+ 	const freq = dev ? this.map.lookupOption('_freq', dev) : null;
+@@ -347,8 +360,7 @@ function ieee80211w_default(section_id) {
+ // -> off); otherwise force off.
+ // Both paths go through the base method so the checkbox is updated reactively.
+ function eht_compat_default(section_id) {
+-	const devs = L.toArray(uci.get('wireless', section_id, 'device'));
+-	const dev = devs.find(d => this.map.lookupOption('_freq', d)) ?? devs[0];
++	const dev = edited_radio(this.map, section_id);
+ 	let htmode = dev ? uci.get('wireless', dev, 'htmode') : null;
+ 
+ 	const freq = dev ? this.map.lookupOption('_freq', dev) : null;
+@@ -439,8 +451,16 @@ function crypto_mode_6g_replacement(mode) {
+ 	}
+ }
+ 
++// A section shared with a radio of another band has no band of its own:
++// wifi-scripts derive the encryption mode of its 6 GHz link, and limiting the
++// choices here would change the mode of the other links as well.
+ function radio_band(section_id) {
+-	const dev = uci.get('wireless', section_id, 'device');
++	const devs = L.toArray(uci.get('wireless', section_id, 'device'));
++
++	if (new Set(devs.map(d => uci.get('wireless', d, 'band'))).size > 1)
++		return null;
++
++	const dev = edited_radio(this.map, section_id);
+ 	const freq = dev ? this.map.lookupOption('_freq', dev) : null;
+ 
+ 	return (freq ? freq[0].formvalue(dev)?.[1] : null) ?? (dev ? uci.get('wireless', dev, 'band') : null);
+@@ -1118,14 +1138,16 @@ return view.extend({
+ 				];
+ 			}
+ 			else {
+-				const isDisabled = (inst.get('disabled') == '1' ||
+-					uci.get('wireless', inst.getWifiDeviceName(), 'disabled') == '1');
++				const isDisabled = is_disabled_network(inst);
++				const isShared = is_shared_network(inst);
+ 
+ 				btns = [
+ 					E('button', {
+ 						'class': 'cbi-button cbi-button-neutral enable-disable',
+-						'title': isDisabled ? _('Enable this network') : _('Disable this network'),
+-						'click': ui.createHandlerFn(this, network_updown, section_id, this.map)
++						'title': isShared
++							? (isDisabled ? _('Enable this network on all of its radios') : _('Disable this network on all of its radios'))
++							: (isDisabled ? _('Enable this network') : _('Disable this network')),
++						'click': ui.createHandlerFn(this, network_updown, inst, this.map)
+ 					}, isDisabled ? _('Enable') : _('Disable')),
+ 					E('button', {
+ 						'class': 'cbi-button cbi-button-action important',
+@@ -1134,13 +1156,10 @@ return view.extend({
+ 					}, _('Edit')),
+ 					E('button', {
+ 						'class': 'cbi-button cbi-button-negative remove',
+-						'title': _('Delete this network'),
++						'title': isShared ? _('Delete this network from all of its radios') : _('Delete this network'),
+ 						'click': ui.createHandlerFn(this, 'handleRemove', section_id)
+ 					}, _('Remove'))
+ 				];
+-
+-				if (is_shared_network(inst))
+-					btns = [btns[1]];
+ 			}
+ 
+ 			return E('td', { 'class': 'td middle cbi-section-actions' }, E('div', btns));
+@@ -1159,8 +1178,7 @@ return view.extend({
+ 				ss.tab('general', _('General Setup'));
+ 				ss.tab('advanced', _('Advanced Settings'));
+ 
+-				const isDisabled = (radioNet.get('disabled') == '1' ||
+-					uci.get('wireless', radioNet.getWifiDeviceName(), 'disabled') == 1);
++				const isDisabled = is_disabled_network(radioNet);
+ 
+ 				o = ss.taboption('general', form.DummyValue, '_wifistat_modal', _('Status'));
+ 				o.cfgvalue = L.bind(function(radioNet) {
+@@ -1168,12 +1186,10 @@ return view.extend({
+ 				}, this, radioNet);
+ 				o.write = function() {};
+ 
+-				if (!is_shared_network(radioNet)) {
+-					o = ss.taboption('general', form.Button, '_toggle', isDisabled ? _('Wireless network is disabled') : _('Wireless network is enabled'));
+-					o.inputstyle = isDisabled ? 'apply' : 'reset';
+-					o.inputtitle = isDisabled ? _('Enable') : _('Disable');
+-					o.onclick = ui.createHandlerFn(s, network_updown, s.section, s.map);
+-				}
++				o = ss.taboption('general', form.Button, '_toggle', isDisabled ? _('Wireless network is disabled') : _('Wireless network is enabled'));
++				o.inputstyle = isDisabled ? 'apply' : 'reset';
++				o.inputtitle = isDisabled ? _('Enable') : _('Disable');
++				o.onclick = ui.createHandlerFn(s, network_updown, radioNet, s.map);
+ 
+ 				o = ss.taboption('general', CBIWifiFrequencyValue, '_freq', '<br />' + _('Operating frequency'), _('Some channels may be restricted to Indoor Only use by your Regulatory Domain. Make sure to follow this advice if a channel is reported as such.'));
+ 				o.ucisection = s.section;
+@@ -2385,7 +2401,7 @@ return view.extend({
+ 
+ 		s.handleRemove = function(section_id, ev) {
+ 			document.querySelector('.cbi-section-table-row[data-sid="%s"]'.format(section_id)).style.opacity = 0.5;
+-			return form.TypedSection.prototype.handleRemove.apply(this, [section_id, ev]);
++			return form.TypedSection.prototype.handleRemove.apply(this, [this.lookupRadioOrNetwork(section_id)?.getName() ?? section_id, ev]);
+ 		};
+ 
+ 		s.handleScan = function(radioDev, ev) {
+@@ -2551,14 +2567,23 @@ return view.extend({
+ 				const wifi_sections = uci.sections('wireless', 'wifi-iface');
+ 
+ 				if (replopt.formvalue('_new_') == '1') {
+-					for (let ws of wifi_sections)
+-						if (L.toArray(ws.device).includes(radioDev.getName()))
++					for (let ws of wifi_sections) {
++						const devs = L.toArray(ws.device);
++
++						if (!devs.includes(radioDev.getName()))
++							continue;
++
++						if (devs.length > 1)
++							uci.set('wireless', ws['.name'], 'device', devs.filter(d => d != radioDev.getName()));
++						else
+ 							uci.remove('wireless', ws['.name']);
++					}
+ 				}
+ 
+ 				if (uci.get('wireless', radioDev.getName(), 'disabled') == '1') {
++					/* a section shared with another radio stays on there */
+ 					for (let ws of wifi_sections)
+-						if (L.toArray(ws.device).includes(radioDev.getName()))
++						if (L.toArray(ws.device).length == 1 && L.toArray(ws.device)[0] == radioDev.getName())
+ 							uci.set('wireless', ws['.name'], 'disabled', '1');
+ 
+ 					uci.unset('wireless', radioDev.getName(), 'disabled');
+-- 
+2.43.0
+

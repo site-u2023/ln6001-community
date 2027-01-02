@@ -1,0 +1,136 @@
+From 7565a0cb7d8f5886b78d58ece0f15de3543e48e8 Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 05:13:31 +0000
+Subject: [PATCH 10/10] luci-base: show the transmit power of each MLO link
+
+iwinfo reports the transmit power of an interface only, which an AP MLD
+does not have: its links have one each. The edit dialog showed "? dBm".
+
+Read the transmit power of the links from nl80211 with the ucode module
+which wifi-scripts already need, and show it for the radio of the row.
+Leave the field out if it is not known.
+
+Assisted-by: Claude
+---
+ .../htdocs/luci-static/resources/network.js   | 25 +++++++++++++++----
+ .../root/usr/share/rpcd/acl.d/luci-base.json  |  1 +
+ .../luci-base/root/usr/share/rpcd/ucode/luci  | 24 ++++++++++++++++++
+ .../resources/view/network/wireless.js        |  2 +-
+ 4 files changed, 46 insertions(+), 6 deletions(-)
+
+diff --git a/modules/luci-base/htdocs/luci-static/resources/network.js b/modules/luci-base/htdocs/luci-static/resources/network.js
+index 452ebe61e3..f129feea8b 100644
+--- a/modules/luci-base/htdocs/luci-static/resources/network.js
++++ b/modules/luci-base/htdocs/luci-static/resources/network.js
+@@ -243,11 +243,19 @@ function freqToChannel(freq) {
+ 	return (freq - (freq < 5950 ? 5000 : 5950)) / 5;
+ }
+ 
++const callLuciWifiLinkTxPower = rpc.declare({
++	object: 'luci',
++	method: 'getWifiLinkTxPower',
++	expect: { result: {} }
++});
++
+ /* iwinfo does not know the links of an AP MLD, so that the channel, the
+- * frequency and the BSSID of each link are taken from hostapd. The link ID
+- * is the index of the radio, see mld_link_id in wifi-scripts. */
++ * frequency and the BSSID of each link are taken from hostapd, and the
++ * transmit power from the kernel. The link ID is the index of the radio, see
++ * mld_link_id in wifi-scripts. */
+ function loadWifiLinks(s) {
+ 	const links = {};
++	let txpower = null;
+ 
+ 	for (let radioname in s.radios) {
+ 		const radio = s.radios[radioname];
+@@ -267,8 +275,12 @@ function loadWifiLinks(s) {
+ 				expect: { links: [] }
+ 			})(), []);
+ 
+-			links[ifname] = links[ifname].then(list => {
+-				netstate.link = list.find(l => l.link_id == radio.config.radio && l.freq > 0);
++			txpower ??= L.resolveDefault(callLuciWifiLinkTxPower(), {});
++
++			links[ifname] = Promise.all([ links[ifname], txpower ]).then(([ list, power ]) => {
++				const link = list.find(l => l.link_id == radio.config.radio && l.freq > 0);
++
++				netstate.link = link && { ...link, txpower: power[ifname]?.[link.link_id] };
+ 				return list;
+ 			});
+ 		}
+@@ -4655,7 +4667,10 @@ WifiNetwork = baseclass.extend(/** @lends LuCI.network.WifiNetwork.prototype */
+ 		const power = this.ubus('net', 'iwinfo', 'txpower');
+ 
+ 		/* iwinfo reports 0 for an AP MLD, as the links have the power */
+-		return (power === 0 && this.ubus('net', 'link') != null) ? null : power;
++		if (this.ubus('net', 'link') != null)
++			return this.ubus('net', 'link', 'txpower') ?? (power || null);
++
++		return power;
+ 	},
+ 
+ 	/**
+diff --git a/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json b/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
+index aafe6f025a..67a0afe6ad 100644
+--- a/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
++++ b/modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json
+@@ -38,6 +38,7 @@
+ 		"read": {
+ 			"ubus": {
+ 				"hostapd.*": [ "get_status" ],
++				"luci": [ "getWifiLinkTxPower" ],
+ 				"luci-rpc": [ "getBoardJSON", "getHostHints", "getNetworkDevices", "getWirelessDevices" ],
+ 				"network": [ "get_proto_handlers" ],
+ 				"network.device": [ "status" ],
+diff --git a/modules/luci-base/root/usr/share/rpcd/ucode/luci b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+index a1c79640fc..686f21cf16 100644
+--- a/modules/luci-base/root/usr/share/rpcd/ucode/luci
++++ b/modules/luci-base/root/usr/share/rpcd/ucode/luci
+@@ -715,6 +715,30 @@ const methods = {
+ 		}
+ 	},
+ 
++	getWifiLinkTxPower: {
++		call: function() {
++			const result = {};
++			let nl80211;
++
++			try { nl80211 = require('nl80211'); }
++			catch (e) { return { result }; }
++
++			const ifaces = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);
++
++			for (let iface in ifaces) {
++				for (let link in iface.mlo_links) {
++					if (link.wiphy_tx_power_level == null)
++						continue;
++
++					result[iface.ifname] ??= {};
++					result[iface.ifname][link.link_id] = link.wiphy_tx_power_level / 100;
++				}
++			}
++
++			return { result };
++		}
++	},
++
+ 	getOdhcp6cStats: {
+ 		call: function() {
+ 			const ubus = connect();
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index f3465edeb4..cc77632914 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -194,7 +194,7 @@ function render_modal_status(node, radioNet) {
+ 		_('BSSID'),      is_assoc ? bssid : null,
+ 		_('Encryption'), is_assoc ? radioNet.getActiveEncryption() ?? _('None') : null,
+ 		_('Channel'),    is_assoc ? `${radioNet.getChannel()} (${radioNet.getFrequency() ?? 0} ${_('GHz')})` : null,
+-		_('Tx-Power'),   is_assoc ? `${radioNet.getTXPower() ?? '?'} ${_('dBm')}` : null,
++		_('Tx-Power'),   (is_assoc && radioNet.getTXPower() != null) ? `${radioNet.getTXPower()} ${_('dBm')}` : null,
+ 		_('Signal'),     is_assoc ? `${radioNet.getSignal()} ${_('dBm')}` : null,
+ 		_('Noise'),      (is_assoc && noise != null) ? `${noise} ${_('dBm')}` : null,
+ 		_('Bitrate'),    is_assoc ? `${radioNet.getBitRate() ?? 0} ${_('Mbit/s')}` : null,
+-- 
+2.43.0
+

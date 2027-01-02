@@ -1,0 +1,91 @@
+From f7a1ea92429b69bdb35f09f744818e7803bc1ff9 Mon Sep 17 00:00:00 2001
+From: Michael Pfeifroth <micpf@westermo.com>
+Date: Thu, 17 Sep 2026 09:42:07 +0200
+Subject: [PATCH 3/7] luci-mod-network: wireless: handle MLO wifi-iface device
+ lists
+
+The Wireless view reads the wifi-iface 'device' option as a scalar radio
+name in several places, which breaks with the Multi-Link Operation (MLO)
+list form ("list device 'radioN'"):
+
+ - network_updown() used the value both as a section name (to toggle the
+   radio's 'disabled' flag) and in an equality test against other
+   interfaces' device. With a list, uci.get/set/unset('wireless', <array>,
+   ...) resolves nothing and would write a bogus section. Iterate over
+   every radio in the list, use a membership test to decide whether all
+   networks on a radio are disabled, and toggle each radio individually.
+
+ - eht_compat_default() looked up htmode on the raw value; use the primary
+   radio to read the radio properties.
+
+ - handleJoinConfirm() compared other interfaces' device by equality when
+   cleaning up / disabling networks on the joined radio; use a membership
+   test so MLO interfaces bound to that radio are matched.
+
+Signed-off-by: Michael Pfeifroth <micpf@westermo.com>
+Link: https://github.com/openwrt/luci/pull/9040
+[siteU: wireless.js part only, adapted to PR 8893]
+---
+ .../resources/view/network/wireless.js        | 23 +++++++++----------
+ 1 file changed, 11 insertions(+), 12 deletions(-)
+
+diff --git a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+index 38c26b259c..93d74c665d 100644
+--- a/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
++++ b/modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js
+@@ -257,27 +257,26 @@ function wifi_row_id(wifi) {
+ }
+ 
+ function network_updown(id, map, ev) {
+-	const radio = uci.get('wireless', id, 'device');
++	const radios = L.toArray(uci.get('wireless', id, 'device'));
+ 	const disabled = (uci.get('wireless', id, 'disabled') == '1') ||
+-	               (uci.get('wireless', radio, 'disabled') == '1');
++	               radios.some(radio => uci.get('wireless', radio, 'disabled') == '1');
+ 
+ 	if (disabled) {
+ 		uci.unset('wireless', id, 'disabled');
+-		uci.unset('wireless', radio, 'disabled');
++		radios.forEach(radio => uci.unset('wireless', radio, 'disabled'));
+ 	}
+ 	else {
+ 		uci.set('wireless', id, 'disabled', '1');
+ 
+-		let all_networks_disabled = true;
+ 		const wifi_ifaces = uci.sections('wireless', 'wifi-iface');
+ 
+-		wifi_ifaces.forEach(wifi_iface => {
+-			if (wifi_iface.device == radio && wifi_iface.disabled != '1')
+-				all_networks_disabled = false;
+-		});
++		radios.forEach(radio => {
++			const all_networks_disabled = !wifi_ifaces.some(wifi_iface =>
++				L.toArray(wifi_iface.device).includes(radio) && wifi_iface.disabled != '1');
+ 
+-		if (all_networks_disabled)
+-			uci.set('wireless', radio, 'disabled', '1');
++			if (all_networks_disabled)
++				uci.set('wireless', radio, 'disabled', '1');
++		});
+ 	}
+ 
+ 	return map.save().then(function() {
+@@ -2553,13 +2552,13 @@ return view.extend({
+ 
+ 				if (replopt.formvalue('_new_') == '1') {
+ 					for (let ws of wifi_sections)
+-						if (ws.device == radioDev.getName())
++						if (L.toArray(ws.device).includes(radioDev.getName()))
+ 							uci.remove('wireless', ws['.name']);
+ 				}
+ 
+ 				if (uci.get('wireless', radioDev.getName(), 'disabled') == '1') {
+ 					for (let ws of wifi_sections)
+-						if (ws.device == radioDev.getName())
++						if (L.toArray(ws.device).includes(radioDev.getName()))
+ 							uci.set('wireless', ws['.name'], 'disabled', '1');
+ 
+ 					uci.unset('wireless', radioDev.getName(), 'disabled');
+-- 
+2.43.0
+

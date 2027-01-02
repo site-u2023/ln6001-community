@@ -1,0 +1,38 @@
+From: siteU <site-u2023@users.noreply.github.com>
+Subject: [PATCH] wifi: mac80211: do not report a signal of 0 dBm without a measurement
+
+A driver which marks its data frames with RX_FLAG_NO_SIGNAL_VAL never
+updates last_signal. When it has no value of its own for a link yet,
+ath12k leaves the signal unset, and mac80211 fills in last_signal, 0.
+cfg80211 then takes the best value of all links for an MLO station, and
+0 dBm wins over the real signal of the other links.
+
+Leave the signal unset while last_signal is 0 on hardware that reports
+dBm.
+
+Assisted-by: Claude
+---
+--- a/net/mac80211/sta_info.c
++++ b/net/mac80211/sta_info.c
+@@ -2941,7 +2941,9 @@
+ 
+ 	if (ieee80211_hw_check(&sta->local->hw, SIGNAL_DBM) ||
+ 	    ieee80211_hw_check(&sta->local->hw, SIGNAL_UNSPEC)) {
+-		if (!(link_sinfo->filled & BIT_ULL(NL80211_STA_INFO_SIGNAL))) {
++		if (!(link_sinfo->filled & BIT_ULL(NL80211_STA_INFO_SIGNAL)) &&
++		    (last_rxstats->last_signal ||
++		     !ieee80211_hw_check(&sta->local->hw, SIGNAL_DBM))) {
+ 			link_sinfo->signal = (s8)last_rxstats->last_signal;
+ 			link_sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+ 		}
+@@ -3168,7 +3170,9 @@
+ 
+ 	if (ieee80211_hw_check(&sta->local->hw, SIGNAL_DBM) ||
+ 	    ieee80211_hw_check(&sta->local->hw, SIGNAL_UNSPEC)) {
+-		if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_SIGNAL))) {
++		if (!(sinfo->filled & BIT_ULL(NL80211_STA_INFO_SIGNAL)) &&
++		    (last_rxstats->last_signal ||
++		     !ieee80211_hw_check(&sta->local->hw, SIGNAL_DBM))) {
+ 			sinfo->signal = (s8)last_rxstats->last_signal;
+ 			sinfo->filled |= BIT_ULL(NL80211_STA_INFO_SIGNAL);
+ 		}

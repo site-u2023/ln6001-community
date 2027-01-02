@@ -11,9 +11,14 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 FEEDS = {
-    "luci": ("modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js",
+    "luci": ("modules/luci-base/htdocs/luci-static/resources/network.js",
              "modules/luci-base/po/ja/base.po",
-             "modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js",),
+             "modules/luci-base/root/usr/share/rpcd/acl.d/luci-base.json",
+             "modules/luci-base/root/usr/share/rpcd/ucode/luci",
+             "modules/luci-mod-dashboard/htdocs/luci-static/resources/view/dashboard/include/30_wifi.js",
+             "modules/luci-mod-network/htdocs/luci-static/resources/view/network/wireless.js",
+             "modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js",
+             "modules/luci-mod-system/htdocs/luci-static/resources/view/system/flash.js"),
     "packages": ("net/prplmesh/Makefile", "net/adblock/Makefile", "net/adblock/files/adblock.conf",
                  "net/adblock/files/adblock.feeds"),
 }

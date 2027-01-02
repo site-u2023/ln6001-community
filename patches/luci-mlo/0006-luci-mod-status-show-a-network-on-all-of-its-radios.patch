@@ -1,0 +1,61 @@
+From 172f3a5d1cfd651743257062c535afb842d73371 Mon Sep 17 00:00:00 2001
+From: siteU <site-u2023@users.noreply.github.com>
+Date: Sat, 2 Jan 2027 02:00:23 +0000
+Subject: [PATCH 6/7] luci-mod-status: show a network on all of its radios
+
+The overview listed a network on several radios only below the first one,
+so that the other radios looked unused. List it below each radio, and its
+stations once.
+
+Assisted-by: Claude
+---
+ .../resources/view/status/include/60_wifi.js     | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
+index 7b426c247b..1ea5c9c039 100644
+--- a/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
++++ b/modules/luci-mod-status/htdocs/luci-static/resources/view/status/include/60_wifi.js
+@@ -196,7 +196,7 @@ return baseclass.extend({
+ 	load() {
+ 		return Promise.all([
+ 			network.getWifiDevices(),
+-			network.getWifiNetworks(),
++			network.getWifiDevices().then(radios => Promise.all(radios.map(radio => radio.getWifiNetworks(true)))).then(nets => nets.flat()),
+ 			network.getHostHints(),
+ 			this.callSessionAccess('access-group', 'luci-mod-status-index-wifi', 'read'),
+ 			this.callSessionAccess('access-group', 'luci-mod-status-index-wifi', 'write'),
+@@ -206,11 +206,18 @@ return baseclass.extend({
+ 			const tasks = [];
+ 			const radios_networks_hints = data[1];
+ 			const hasWPS = L.hasSystemFeature('hostapd', 'wps');
++			const assoclists = {};
+ 
+ 			for (let i = 0; i < radios_networks_hints.length; i++) {
+-				tasks.push(L.resolveDefault(radios_networks_hints[i].getAssocListWithSecurity(), []).then(L.bind((net, list) => {
++				const net = radios_networks_hints[i];
++				const key = `${net.getName()}:${net.getIfname()}`;
++
++				/* the links of an AP MLD share one interface and its stations */
++				net.isRepeated = key in assoclists;
++				assoclists[key] ??= L.resolveDefault(net.getAssocListWithSecurity(), []);
++				tasks.push(assoclists[key].then(list => {
+ 					net.assoclist = list.sort((a, b) => a.mac.localeCompare(b.mac));
+-				}, this, radios_networks_hints[i])));
++				}));
+ 
+ 				if (hasWPS && uci.get('wireless', radios_networks_hints[i].sid, 'wps_pushbutton') == '1') {
+ 					radios_networks_hints[i].isWPSEnabled = true;
+@@ -257,6 +264,9 @@ return baseclass.extend({
+ 		const rows = [];
+ 
+ 		for (let i = 0; i < networks.length; i++) {
++			if (networks[i].isRepeated)
++				continue;
++
+ 			const macfilter = uci.get('wireless', networks[i].sid, 'macfilter');
+ 			const maclist = {};
+ 
+-- 
+2.43.0
+

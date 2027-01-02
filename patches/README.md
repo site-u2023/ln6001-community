@@ -28,8 +28,8 @@ Use five digits followed by a descriptive name. Keep filenames and
 | Range | Layer | Current patches |
 | --- | --- | --- |
 | 1xxxx | SDK and device support | 10010 build, 10020 board, 10030 images, 10040 Community A/B and stock recovery |
-| 2xxxx | Drivers and wireless stack | 20040 wireless packaging, 20327 Ethernet, 20400 ath12k, 20611 cfg80211, 20957 ath11k. This fork: 20363-20364, 20500-20530, 20551, 20767-20769 and 20901 PPE offload, 20050, 20542-20545, 20556-20559, 20609, 20905-20913, 20916 and 20917 Direct Switch |
-| 3xxxx | Packages and feeds | 30010 feeds, 30020 prplMesh, 30050 Wi-Fi and hostapd, 30060 MAP-E, 30070 DHCP probe recovery, 30080 delegated IPv6 on network creation, change and removal, end-relative /64 selection |
+| 2xxxx | Drivers and wireless stack | 20040 wireless packaging, 20327 Ethernet, 20400 ath12k, 20611 cfg80211, 20957 ath11k. This fork: 20363-20364, 20500-20530, 20551, 20767-20769 and 20901 PPE offload, 20050, 20542-20545, 20556-20559, 20609, 20905-20913 and 20916-20918 Direct Switch, 20612 mac80211 signal |
+| 3xxxx | Packages and feeds | 30010 feeds (this fork adds [luci-mlo](#luci-with-mlo-networks-this-fork)), 30020 prplMesh, 30050 Wi-Fi and hostapd, 30060 MAP-E, 30070 DHCP probe recovery, 30080 delegated IPv6 on network creation, change and removal, end-relative /64 selection. This fork: 30090 iwinfo bitrate |
 
 For native patches, use the original number in the last four digits
 when available. Keep the exact destination filename in the series even
@@ -88,7 +88,7 @@ sign-offs. Names ending in a PR number belong to that pull request.
 | 20551 | Łukasz Szczur | Part of LS3434/openwrt-sbe1v1k [commit 3cb578d](https://github.com/LS3434/openwrt-sbe1v1k/commit/3cb578d0fa1c0e5d5fa790563083c3b2d7d2fb48) |
 | 20522, 20528, 20530 | siteU | This fork |
 
-`files/version` reads `r0-396cb99-ppe-ds-270102`. LuCI and the diagnostic report
+`files/version` reads `r0-396cb99-ppe-ds2-270102`. LuCI and the diagnostic report
 treat it as a development build based on 270102, not as the official release.
 
 20500-01 has adjusted context for the LN6001 change in 20327. 20901 is the
@@ -116,7 +116,7 @@ describes the settings, the measurements and what changes while it is off.
 | 20558, 20559, 20913 | Łukasz Szczur | [bfb2941](https://github.com/LS3434/openwrt-sbe1v1k/commit/bfb2941d7c24eeda90263b170deccdd95b92b91e) |
 | 20050 | siteU | Build option after [3f4c9f1](https://github.com/LS3434/openwrt-sbe1v1k/commit/3f4c9f1ac9da5e9419330f66438c613dfb29f84b) by JiaY-shi, dependency after [f7c6590](https://github.com/LS3434/openwrt-sbe1v1k/commit/f7c65906f4f8edc1774ab4b11447b95fc5d64d6e) by Łukasz Szczur |
 
-20609, 20916 and 20917 are by siteU. 20917 gives the receive ring to the PPE
+20609 and 20916 to 20918 are by siteU. 20917 gives the receive ring to the PPE
 16384 entries instead of 1024. 20916 follows the approach of ViKing in
 VIKINGYFY/immortalwrt [7bc6567](https://github.com/VIKINGYFY/immortalwrt/commit/7bc656729fae85d3222559bb8602f0b912d58af8)
 for multi-link stations and frames of departed stations, and of Łukasz Szczur in
@@ -135,8 +135,47 @@ names its source and every further change:
 | 20913 | `ath12k_wifi7_ds_sta_state()` in `ppe_ds.c` | `primary_link_id` replaced by `assoc_link_id`, as this tree has no such field |
 | 20542 | `ipq5332.dtsi` | Left out, not used by the IPQ9574 family |
 
+20918 allocates the receive buffers that Direct Switch reuses from the slab
+instead of page fragments. A reused buffer kept a whole 32 KiB fragment block
+allocated, so free memory fell while Direct Switch was in use.
+
 Patch 914 of the source, which enables Direct Switch by default, is not included.
 20916 sets the default bands instead.
+
+## Signal of MLO stations (this fork)
+
+20612 is by siteU. mac80211 reported 0 dBm for a link without a measurement, and
+cfg80211 preferred it to the measured signal of the other links. The signal of
+such a link is now left unset.
+
+## LuCI with MLO networks (this fork)
+
+`30010-feeds.patch` contains these changes merged with the existing edits, because
+every feed file has one owner. [luci-mlo/](luci-mlo/) keeps each change with its
+author and sign-off. They apply in order on LuCI e323cbcf with the original
+`30010-feeds.patch` of 270102. The build does not read that directory.
+
+| Patch | Author and source | Title |
+| --- | --- | --- |
+| [0001](luci-mlo/0001-luci-base-resolve-shared-wifi-ifaces-by-radio.patch) | Stepan Mazurov, [LuCI #8893](https://github.com/openwrt/luci/pull/8893) | luci-base: resolve shared wifi-ifaces by radio |
+| [0002](luci-mlo/0002-luci-mod-network-show-shared-BSSes-per-radio.patch) | Stepan Mazurov, [LuCI #8893](https://github.com/openwrt/luci/pull/8893) | luci-mod-network: show shared BSSes per radio |
+| [0003](luci-mlo/0003-luci-mod-network-wireless-handle-MLO-wifi-iface-device-lists.patch) | Michael Pfeifroth, [LuCI #9040](https://github.com/openwrt/luci/pull/9040), the `wireless.js` part | luci-mod-network: wireless: handle MLO wifi-iface device lists |
+| [0004](luci-mlo/0004-luci-base-take-the-links-of-an-AP-MLD-from-hostapd.patch) | siteU | luci-base: take the links of an AP MLD from hostapd |
+| [0005](luci-mlo/0005-luci-mod-network-switch-and-remove-networks-on-several-radios.patch) | siteU | luci-mod-network: switch and remove networks on several radios |
+| [0006](luci-mlo/0006-luci-mod-status-show-a-network-on-all-of-its-radios.patch) | siteU | luci-mod-status: show a network on all of its radios |
+| [0007](luci-mlo/0007-luci-mod-dashboard-show-no-band-for-clients-of-a-multi-band-network.patch) | siteU | luci-mod-dashboard: show no band for clients of a multi-band network |
+| [0008](luci-mlo/0008-luci-mod-network-luci-mod-status-label-MLO-networks.patch) | siteU | luci-mod-network, luci-mod-status: label MLO networks |
+| [0009](luci-mlo/0009-luci-mod-network-add-a-switch-for-MLO.patch) | siteU | luci-mod-network: add a switch for MLO |
+| [0010](luci-mlo/0010-luci-base-show-the-transmit-power-of-each-MLO-link.patch) | siteU | luci-base: show the transmit power of each MLO link |
+
+A `[siteU: ...]` note marks every adaptation to this tree. 0007 changes the
+dashboard, which the image does not include.
+
+30090 is by siteU. iwinfo kept the average bitrate in 16 bits, so that a station at
+3276.8 Mbit/s or more turned it negative and LuCI showed 0.
+
+[luci-update/](luci-update/) holds the built files of these changes and a script
+that installs them on a running 270102. The build does not read that directory.
 
 ## Working with the tree
 
